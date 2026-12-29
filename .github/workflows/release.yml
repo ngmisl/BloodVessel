@@ -71,7 +71,7 @@ jobs:
       - name: SBOM (no third-party runtime dependencies; toolchain noted)
         shell: bash
         run: |
-          printf '{"sbomFormat":"bloodvessel-sbom","version":"0.1.0","toolchain":"blood ${BLOOD_VERSION}","target":"${{ matrix.target }}","dependencies":[]}\n' > "sbom-${{ matrix.target }}.json"
+          printf '{"sbomFormat":"bloodvessel-sbom","version":"0.1.0","toolchain":"blood %s","target":"%s","dependencies":[]}\n' "$BLOOD_VERSION" "${{ matrix.target }}" > "sbom-${{ matrix.target }}.json"
       - uses: actions/upload-artifact@v4
         with:
           name: bloodvessel-${{ matrix.target }}

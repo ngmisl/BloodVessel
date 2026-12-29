@@ -5,8 +5,16 @@ Living status per the master engineering prompt. Compiler: Blood 0.0.25 and 0.0.
 ## Public repo
 
 - `origin` = https://github.com/z99wE/BloodVessel.git (private repo, alias `z99wE`;
-  no legal name in git identity). `main` pushed and verified via `git ls-remote`
-  (HEAD 090f331). Publishing packages (npm/Homebrew) still requires separate approval.
+  no legal name in git identity). `main` pushed and verified via `git ls-remote`.
+  Publishing packages (npm/Homebrew) still requires separate approval.
+- CI verified on real runners (Blood 0.0.26 pinned): push run 52506777543 = success across
+  ubuntu-24.04 (x86_64), ubuntu-24.04-arm (arm64), macos-15 (arm64), windows-2022
+  (x86_64) — each runs `blood test` (27/27), `blood lint` (0 findings), release build,
+  `ci/smoke.sh` (full PASS incl. bundle + lifecycle), metrics snapshot artifact.
+- Release workflow (build-only, no publish) run 52506777872 = success on all 4 targets;
+  artifacts `bloodvessel-<target>` contain binary + SHA256 checksum + SBOM. Checksum
+  verified by re-downloading: linux-x86_64 binary sha256
+  084f30cf3d010ccdb15f7ac6fb276cbe6fc293758dd6281ebf07ab3fa6619fad matches its checksum file.
 
 ## Completed functionality
 
