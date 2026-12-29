@@ -42,6 +42,17 @@ environment (OS, arch, kernel, CPU), timestamp, sample count and raw values.
 - Ecosystem signals: downstream integrations (BloodKit/BloodSugar, CI templates, Dev
   Containers) that contain working examples and tests — counted only when functional.
 
+## Adoption metrics (live sources once published)
+
+- npm downloads: `https://api.npmjs.org/downloads/point/last-month/bloodvessel` and
+  per-platform `@bloodvessel/bin-*`; npmjs.com package page stats for `~viktosou`.
+- GitHub: `gh api repos/z99wE/BloodVessel --jq '{stars:.stargazers_count, forks:.forks_count, watchers:.subscribers_count}'`;
+  release asset download counts via `gh api repos/z99wE/BloodVessel/releases`.
+- Homebrew (if/when tap is approved): formula analytics page.
+- Health signals beyond counts: issues/PRs opened, CI success rate on main, number of
+  downstream projects listing BloodVessel (only counted when functional, never
+  self-generated).
+
 ## Packaging status (prepared, not published)
 
 - `dist/npm/`: npm package manifest + launcher validated locally (`npm pack --dry-run`,
