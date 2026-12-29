@@ -8,6 +8,7 @@
   <a href="https://github.com/z99wE/BloodVessel/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/z99wE/BloodVessel/ci.yml?label=CI&color=2ea043" alt="CI"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License"/></a>
   <img src="https://img.shields.io/badge/language-Blood-c1122f" alt="Written in Blood"/>
+  <a href="https://github.com/sponsors/z99wE"><img src="https://img.shields.io/badge/sponsor-❤-ea4aaa" alt="Sponsor"/></a>
 </p>
 
 <p align="center"><b>BloodVessel</b> is a native container <b>trust engine</b> written entirely in <a href="https://bloodlang.org">Blood</a> —<br/>
@@ -142,6 +143,10 @@ BloodVessel is **not yet a full container runtime**. Known gaps, stated plainly:
 See the living [STATUS.md](STATUS.md) and the [engineering roadmap](docs/architecture.md).
 
 ---
+
+## Sponsor
+
+If BloodVessel is useful to you, [sponsor the project on GitHub](https://github.com/sponsors/z99wE) — the Sponsor button is active on this repository and on the profile.
 
 ## Links
 

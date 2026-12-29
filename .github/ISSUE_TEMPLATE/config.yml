@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Sponsor this project
+    url: https://github.com/sponsors/z99wE
+    about: Support BloodVessel development via GitHub Sponsors
+  - name: Security disclosure (private)
+    url: https://github.com/z99wE/BloodVessel/security/advisories/new
+    about: Report a security issue privately instead of a public issue
