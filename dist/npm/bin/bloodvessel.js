@@ -38,7 +38,7 @@ if (!bin) {
   console.error(
     "bloodvessel: no prebuilt binary for this platform (" +
       process.platform + "/" + process.arch + "). " +
-      "Build from source: https://github.com/bloodvessel/bloodvessel"
+      "Build from source: https://github.com/z99wE/BloodVessel"
   );
   process.exit(1);
 }

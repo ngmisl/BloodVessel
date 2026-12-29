@@ -2,27 +2,27 @@
 # Submit only with explicit maintainer approval, to a tap we control or upstream homebrew-core.
 class Bloodvessel < Formula
   desc "Blood-native container engine (experimental)"
-  homepage "https://github.com/bloodvessel/bloodvessel"
+  homepage "https://github.com/z99wE/BloodVessel"
   version "0.1.0"
   license "MIT"
 
   on_macos do
     on_arm do
-      url "https://github.com/bloodvessel/bloodvessel/releases/download/v#{version}/bloodvessel-macos-aarch64"
+      url "https://github.com/z99wE/BloodVessel/releases/download/v#{version}/bloodvessel-macos-aarch64"
       sha256 "REPLACE_WITH_RELEASE_SHA256"
     end
     on_intel do
-      url "https://github.com/bloodvessel/bloodvessel/releases/download/v#{version}/bloodvessel-macos-x86_64"
+      url "https://github.com/z99wE/BloodVessel/releases/download/v#{version}/bloodvessel-macos-x86_64"
       sha256 "REPLACE_WITH_RELEASE_SHA256"
     end
   end
   on_linux do
     on_arm do
-      url "https://github.com/bloodvessel/bloodvessel/releases/download/v#{version}/bloodvessel-linux-aarch64"
+      url "https://github.com/z99wE/BloodVessel/releases/download/v#{version}/bloodvessel-linux-aarch64"
       sha256 "REPLACE_WITH_RELEASE_SHA256"
     end
     on_intel do
-      url "https://github.com/bloodvessel/bloodvessel/releases/download/v#{version}/bloodvessel-linux-x86_64"
+      url "https://github.com/z99wE/BloodVessel/releases/download/v#{version}/bloodvessel-linux-x86_64"
       sha256 "REPLACE_WITH_RELEASE_SHA256"
     end
   end
