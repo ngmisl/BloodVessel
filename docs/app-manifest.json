@@ -1,0 +1,15 @@
+{
+  "name": "BloodVessel Verify",
+  "url": "https://github.com/z99wE/BloodVessel",
+  "hook_attributes": { "url": "https://example.com/webhook" },
+  "redirect_url": "https://github.com/z99wE/BloodVessel",
+  "callback_urls": ["https://example.com/callback"],
+  "description": "Verifies PR artifacts with BloodVessel: streaming SHA-256 digests, content-addressed store checks, OCI layer verification. One 0.8 MB native binary, no daemon.",
+  "public": true,
+  "default_events": ["pull_request", "check_run"],
+  "default_permissions": {
+    "contents": "read",
+    "checks": "write",
+    "pull_requests": "read"
+  }
+}
