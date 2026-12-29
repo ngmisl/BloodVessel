@@ -7,12 +7,48 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:  # manual: runs the GitHub-hosted cross-platform matrix (costs Actions minutes)
 
 env:
   BLOOD_VERSION: "0.0.26"
 
 jobs:
+  test-self-hosted:
+    # Zero-cost real checks on the self-hosted macOS runner (no Actions minutes consumed).
+    runs-on: [self-hosted, macOS, ARM64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood toolchain
+        shell: bash
+        run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/blood-tool"
+          curl -L -o "$RUNNER_TEMP/blood.tar.gz" "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
+          tar xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood-tool"
+          echo "$RUNNER_TEMP/blood-tool" >> "$GITHUB_PATH"
+          blood --version
+      - name: Unit tests
+        run: blood test
+      - name: Lint
+        run: blood lint
+      - name: Release build
+        run: blood build --release
+      - name: CLI smoke test
+        shell: bash
+        run: bash ci/smoke.sh ./bloodvessel
+      - name: Metrics snapshot
+        shell: bash
+        run: bash ci/metrics.sh ./bloodvessel docs/metrics/ci-selfhosted-macos-arm64.json
+      - name: Upload metrics artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: metrics-selfhosted-macos-arm64
+          path: docs/metrics/ci-selfhosted-macos-arm64.json
+
   test:
+    # GitHub-hosted cross-platform matrix: only on manual workflow_dispatch so it
+    # never consumes the (exhausted) Actions budget automatically.
+    if: github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
