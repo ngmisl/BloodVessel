@@ -4,7 +4,8 @@ BIN="${1:-./bloodvessel}"
 step() { echo "smoke: $*" >&2; }
 step "binary sanity"
 "$BIN" --version
-W=$(mktemp -d)
+W="bv-smoke-$$"
+mkdir -p "$W"
 trap 'rm -rf "$W"' EXIT
 reject() {
   if "$@" >"$W/rejected.out" 2>"$W/rejected.err"; then
