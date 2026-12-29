@@ -1,6 +1,6 @@
 # BloodVessel Status
 
-Living status per the master engineering prompt. Compiler: Blood 0.0.25 (store vintage #e480e909), macOS arm64.
+Living status per the master engineering prompt. Compiler: Blood 0.0.25 and 0.0.26 (#26b18274, store vintage #33f2e756) — 0.0.26 pinned in CI, macOS arm64.
 
 ## Public repo
 

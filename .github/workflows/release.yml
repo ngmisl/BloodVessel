@@ -1,11 +1,13 @@
-# Release workflow — PREPARED, NOT YET USED.
-# Publishing to GitHub Releases / npm / Homebrew requires explicit maintainer approval.
-# Until approved, this workflow only builds artifacts and checksums on a manual dispatch
-# and uploads them as workflow artifacts; it has no publish step enabled.
+# Release workflow — builds per-target binaries + SHA256 checksums + SBOM and uploads
+# them as workflow artifacts. NO PUBLISH STEP: pushing to GitHub Releases / npm / Homebrew
+# requires explicit maintainer approval and is deliberately not enabled here.
 name: Release (build only)
 
 on:
   workflow_dispatch:
+
+env:
+  BLOOD_VERSION: "0.0.26"
 
 jobs:
   build:
@@ -14,38 +16,57 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
-            arch: x86_64
+            asset: linux-x86_64
             target: linux-x86_64
+            exe: ""
           - os: ubuntu-24.04-arm
-            arch: aarch64
-            target: linux-aarch64
+            asset: linux-arm64
+            target: linux-arm64
+            exe: ""
           - os: macos-15
-            arch: aarch64
-            target: macos-aarch64
+            asset: macos-arm64
+            target: macos-arm64
+            exe: ""
           - os: windows-2022
-            arch: x86_64
+            asset: windows-x86_64
             target: windows-x86_64
+            exe: ".exe"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Blood toolchain
+        shell: bash
         run: |
-          curl -L -o blood.tgz "https://github.com/anomalyco/blood/releases/latest/download/blood-${{ matrix.arch }}-${{ matrix.os == 'windows-2022' && 'windows' || (matrix.os == 'macos-15' && 'macos' || 'linux') }}.tgz"
-          tar xzf blood.tgz
-          echo "$PWD" >> "$GITHUB_PATH"
+          set -e
+          if [[ "${{ matrix.asset }}" == windows-* ]]; then
+            curl -L -o blood.zip "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-${{ matrix.asset }}.zip"
+            unzip -q blood.zip -d blood-tool
+          else
+            curl -L -o blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-${{ matrix.asset }}.tar.gz"
+            mkdir -p blood-tool && tar xzf blood.tar.gz -C blood-tool
+          fi
+          echo "$PWD/blood-tool" >> "$GITHUB_PATH"
+          blood --version
       - name: Test
         run: blood test
+      - name: Lint
+        run: blood lint
       - name: Release build
         run: blood build --release
+      - name: CLI smoke test
+        shell: bash
+        run: bash ci/smoke.sh "./bloodvessel${{ matrix.exe }}"
       - name: Checksum
-        run: sha256sum bloodvessel${{ matrix.os == 'windows-2022' && '.exe' || '' }} > checksum-${{ matrix.target }}.txt
-      - name: SBOM (no third-party dependencies; toolchain noted)
+        shell: bash
+        run: sha256sum "bloodvessel${{ matrix.exe }}" > "checksum-${{ matrix.target }}.txt"
+      - name: SBOM (no third-party runtime dependencies; toolchain noted)
+        shell: bash
         run: |
-          printf '{"sbomFormat":"bloodvessel-sbom","version":"0.1.0","toolchain":"blood 0.0.25","dependencies":[]}\n' > sbom-${{ matrix.target }}.json
+          printf '{"sbomFormat":"bloodvessel-sbom","version":"0.1.0","toolchain":"blood ${BLOOD_VERSION}","target":"${{ matrix.target }}","dependencies":[]}\n' > "sbom-${{ matrix.target }}.json"
       - uses: actions/upload-artifact@v4
         with:
           name: bloodvessel-${{ matrix.target }}
           path: |
-            bloodvessel${{ matrix.os == 'windows-2022' && '.exe' || '' }}
+            bloodvessel${{ matrix.exe }}
             checksum-${{ matrix.target }}.txt
             sbom-${{ matrix.target }}.json

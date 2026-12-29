@@ -1,12 +1,15 @@
 # Cross-platform CI matrix. Compilation alone does not constitute platform support:
 # every job runs the real test suite and CLI smoke test on that OS/arch.
-# Blood toolchain is installed from the official anomalyco/blood releases.
+# Blood toolchain: pinned release 0.0.26 from anomalyco/blood.
 name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
+
+env:
+  BLOOD_VERSION: "0.0.26"
 
 jobs:
   test:
@@ -15,31 +18,47 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
-            arch: x86_64
+            asset: linux-x86_64
+            exe: ""
           - os: ubuntu-24.04-arm
-            arch: aarch64
+            asset: linux-arm64
+            exe: ""
           - os: macos-15
-            arch: aarch64
+            asset: macos-arm64
+            exe: ""
           - os: windows-2022
-            arch: x86_64
+            asset: windows-x86_64
+            exe: ".exe"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Blood toolchain
+        shell: bash
         run: |
-          curl -L -o blood.tgz "https://github.com/anomalyco/blood/releases/latest/download/blood-${{ matrix.arch }}-${{ matrix.os == 'windows-2022' && 'windows' || (matrix.os == 'macos-15' && 'macos' || 'linux') }}.tgz"
-          tar xzf blood.tgz
-          echo "$PWD" >> "$GITHUB_PATH"
+          set -e
+          if [[ "${{ matrix.asset }}" == windows-* ]]; then
+            curl -L -o blood.zip "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-${{ matrix.asset }}.zip"
+            unzip -q blood.zip -d blood-tool
+          else
+            curl -L -o blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-${{ matrix.asset }}.tar.gz"
+            mkdir -p blood-tool && tar xzf blood.tar.gz -C blood-tool
+          fi
+          echo "$PWD/blood-tool" >> "$GITHUB_PATH"
+          blood --version
       - name: Unit tests
         run: blood test
+      - name: Lint
+        run: blood lint
       - name: Release build
         run: blood build --release
       - name: CLI smoke test
-        run: bash ci/smoke.sh ./bloodvessel${{ matrix.os == 'windows-2022' && '.exe' || '' }}
+        shell: bash
+        run: bash ci/smoke.sh "./bloodvessel${{ matrix.exe }}"
       - name: Metrics snapshot
-        run: bash ci/metrics.sh ./bloodvessel${{ matrix.os == 'windows-2022' && '.exe' || '' }} docs/metrics/ci-${{ matrix.os }}-${{ matrix.arch }}.json
+        shell: bash
+        run: bash ci/metrics.sh "./bloodvessel${{ matrix.exe }}" "docs/metrics/ci-${{ matrix.os }}-${{ matrix.asset }}.json"
       - name: Upload metrics artifact
         uses: actions/upload-artifact@v4
         with:
-          name: metrics-${{ matrix.os }}-${{ matrix.arch }}
-          path: docs/metrics/ci-${{ matrix.os }}-${{ matrix.arch }}.json
+          name: metrics-${{ matrix.os }}-${{ matrix.asset }}
+          path: docs/metrics/ci-${{ matrix.os }}-${{ matrix.asset }}.json
