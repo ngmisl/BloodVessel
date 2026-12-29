@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 BIN="${1:-./bloodvessel}"
+step() { echo "smoke: $*" >&2; }
+step "binary sanity"
+"$BIN" --version
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 reject() {
@@ -9,6 +12,7 @@ reject() {
     exit 1
   fi
 }
+step "digest vectors"
 printf abc > "$W/abc"
 D=sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 E=sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
@@ -35,6 +39,7 @@ else
 fi
 test "$("$BIN" digest "$W/large")" = "sha256:$HEX 8388608"
 "$BIN" verify "$W/large" "sha256:$HEX" 8388608 >/dev/null
+step "blob store"
 # content-addressed blob store round trip
 STORE="$W/store"
 test "$("$BIN" put "$W/abc" "$STORE")" = "stored $D 3"
@@ -44,6 +49,7 @@ test "$("$BIN" store-verify "$D" "$STORE")" = "verified $D 3"
 test "$(cat "$STORE/blobs/sha256/${D#sha256:}")" = "abc"
 reject "$BIN" store-verify "$E" "$STORE"
 reject "$BIN" has 'sha256:nope' "$STORE"
+step "oci parse"
 # OCI manifest parsing
 CFG=$(printf '{}' | sha256sum | awk '{print $1}')
 LAYER_D=$D
@@ -67,6 +73,7 @@ reject "$BIN" index "$W/index.json" windows amd64
 "$BIN" doctor > "$W/doctor.out"
 grep -q '"tool":"bloodvessel"' "$W/doctor.out"
 grep -q '"store_writable":true' "$W/doctor.out"
+step "layout e2e"
 # end-to-end: build a real OCI layout with system tools, import, extract, verify
 R="$W/rootfs"
 mkdir -p "$R/etc"
@@ -103,6 +110,7 @@ test "$(cat "$W/rootfs-out/etc/motd")" = "hello from layer"
 cp "$LAYER" "$L/blobs/sha256/${LDIG#sha256:}"
 printf 'tampered' >> "$L/blobs/sha256/${LDIG#sha256:}"
 reject "$BIN" import-layout "$L" "$W/store2" linux amd64
+step "bundle"
 # bundle: assemble rootfs + OCI runtime config.json from the imported image
 "$BIN" bundle "$MDIG" "$STORE" "$W/bundle" > "$W/bundle.out"
 grep -q "^bundle $MDIG entries=" "$W/bundle.out"
@@ -117,11 +125,13 @@ assert any(m["destination"] == "/proc" for m in c["mounts"])
 assert {"type": "pid"} in c["linux"]["namespaces"]
 assert {"type": "network"} in c["linux"]["namespaces"]
 PYEOF
+step "run failure mode"
 # run without an OCI runtime must fail with an actionable error, not a fake success
 if "$BIN" run "$MDIG" "$STORE" /bin/true >"$W/run.out" 2>"$W/run.err"; then
   echo "run unexpectedly succeeded without a Linux OCI runtime" >&2; exit 1
 fi
 grep -q "OCI runtime" "$W/run.err"
+step "lifecycle"
 # inspect prints the image record as JSON
 "$BIN" inspect "$STORE" "$MDIG" > "$W/inspect.out"
 grep -q "\"manifest\":\"$MDIG\"" "$W/inspect.out"
