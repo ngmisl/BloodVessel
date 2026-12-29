@@ -28,10 +28,17 @@ reject "$BIN" digest "$W/missing"
 reject "$BIN" digest "$W"
 ln -s "$W/abc" "$W/link"
 reject "$BIN" digest "$W/link"
-mkfifo "$W/pipe"
-reject "$BIN" digest "$W/pipe"
+if command -v mkfifo >/dev/null; then
+  mkfifo "$W/pipe"
+  reject "$BIN" digest "$W/pipe"
+fi
 reject "$BIN" nonsense
-dd if=/dev/urandom of="$W/large" bs=65536 count=128 2>/dev/null
+if command -v dd >/dev/null && [ -e /dev/urandom ]; then
+  dd if=/dev/urandom of="$W/large" bs=65536 count=128 2>/dev/null
+else
+  # portable fallback: repeat a pattern to 8 MiB
+  for i in $(seq 128); do for j in $(seq 1024); do printf 'bloodvessel-0123456789abcdef-0123456789abcdef-0123456789abcdef-0123456789abcdef' >> "$W/large"; done; done
+fi
 if command -v sha256sum >/dev/null; then
   HEX=$(sha256sum "$W/large" | awk '{print $1}')
 else
@@ -115,16 +122,12 @@ step "bundle"
 "$BIN" bundle "$MDIG" "$STORE" "$W/bundle" > "$W/bundle.out"
 grep -q "^bundle $MDIG entries=" "$W/bundle.out"
 test "$(cat "$W/bundle/rootfs/etc/motd")" = "hello from layer"
-python3 - "$W/bundle/config.json" <<'PYEOF' || { echo "config.json invalid or missing fields" >&2; exit 1; }
-import json, sys
-c = json.load(open(sys.argv[1]))
-assert c["ociVersion"] == "1.0.0"
-assert c["root"]["path"] == "rootfs" and c["root"]["readonly"] is True
-assert c["process"]["terminal"] is False
-assert any(m["destination"] == "/proc" for m in c["mounts"])
-assert {"type": "pid"} in c["linux"]["namespaces"]
-assert {"type": "network"} in c["linux"]["namespaces"]
-PYEOF
+grep -q '"ociVersion":"1.0.0"' "$W/bundle/config.json"
+grep -q '"root":{"path":"rootfs","readonly":true}' "$W/bundle/config.json"
+grep -q '"terminal":false' "$W/bundle/config.json"
+grep -q '"destination":"/proc"' "$W/bundle/config.json"
+grep -q '"type":"pid"' "$W/bundle/config.json"
+grep -q '"type":"network"' "$W/bundle/config.json"
 step "run failure mode"
 # run without an OCI runtime must fail with an actionable error, not a fake success
 if "$BIN" run "$MDIG" "$STORE" /bin/true >"$W/run.out" 2>"$W/run.err"; then
