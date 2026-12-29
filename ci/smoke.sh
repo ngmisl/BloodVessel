@@ -27,8 +27,9 @@ reject "$BIN" verify "$W/abc" 'sha256:../bad' 3
 reject "$BIN" verify "$W/abc" "$D" -1
 reject "$BIN" digest "$W/missing"
 reject "$BIN" digest "$W"
-ln -s "$W/abc" "$W/link"
-reject "$BIN" digest "$W/link"
+if ln -s "$W/abc" "$W/link" 2>/dev/null; then
+  reject "$BIN" digest "$W/link"
+fi
 if command -v mkfifo >/dev/null; then
   mkfifo "$W/pipe"
   reject "$BIN" digest "$W/pipe"
