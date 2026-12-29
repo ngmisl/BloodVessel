@@ -44,7 +44,7 @@ jobs:
             mkdir -p blood-tool && tar xzf blood.tar.gz -C blood-tool
           fi
           echo "$PWD/blood-tool" >> "$GITHUB_PATH"
-          blood --version
+          "$PWD/blood-tool/blood" --version
       - name: Unit tests
         run: blood test
       - name: Lint
