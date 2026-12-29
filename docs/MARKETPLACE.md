@@ -11,9 +11,9 @@ GitHub Marketplace does **not** list plain repositories — it lists **GitHub Ap
 3. In the app's settings → **Marketplace listing** → "List on GitHub Marketplace", fill category (CI/CD, Security), pricing (free), support URL (this repo), and submit for review.
 4. GitHub reviews (~a few business days), then the app appears on marketplace.github.com and installs show on the repo's "Used by".
 
-## Alternative (lower effort, also marketplace-visible)
+## Alternative (lower effort, also marketplace-visible) — DONE
 
-Publish a **GitHub Action** (`z99wE/bloodvessel-action`) wrapping the npm package. Actions appear in the Marketplace "Actions" category and drive installs of `bloodvessel` itself.
+**`z99wE/bloodvessel-action`** (tag `v1`) is live: a composite GitHub Action wrapping the npm package (`uses: z99wE/bloodvessel-action@v1` with `command: digest|verify|put|store-verify|import-layout|…`). Actions appear in the Marketplace "Actions" category and drive installs of `bloodvessel` itself. See its README for workflow examples.
 
 ## SEO already applied to the repo
 
