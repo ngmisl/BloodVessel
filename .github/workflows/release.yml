@@ -1,0 +1,51 @@
+# Release workflow — PREPARED, NOT YET USED.
+# Publishing to GitHub Releases / npm / Homebrew requires explicit maintainer approval.
+# Until approved, this workflow only builds artifacts and checksums on a manual dispatch
+# and uploads them as workflow artifacts; it has no publish step enabled.
+name: Release (build only)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: x86_64
+            target: linux-x86_64
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+            target: linux-aarch64
+          - os: macos-15
+            arch: aarch64
+            target: macos-aarch64
+          - os: windows-2022
+            arch: x86_64
+            target: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood toolchain
+        run: |
+          curl -L -o blood.tgz "https://github.com/anomalyco/blood/releases/latest/download/blood-${{ matrix.arch }}-${{ matrix.os == 'windows-2022' && 'windows' || (matrix.os == 'macos-15' && 'macos' || 'linux') }}.tgz"
+          tar xzf blood.tgz
+          echo "$PWD" >> "$GITHUB_PATH"
+      - name: Test
+        run: blood test
+      - name: Release build
+        run: blood build --release
+      - name: Checksum
+        run: sha256sum bloodvessel${{ matrix.os == 'windows-2022' && '.exe' || '' }} > checksum-${{ matrix.target }}.txt
+      - name: SBOM (no third-party dependencies; toolchain noted)
+        run: |
+          printf '{"sbomFormat":"bloodvessel-sbom","version":"0.1.0","toolchain":"blood 0.0.25","dependencies":[]}\n' > sbom-${{ matrix.target }}.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bloodvessel-${{ matrix.target }}
+          path: |
+            bloodvessel${{ matrix.os == 'windows-2022' && '.exe' || '' }}
+            checksum-${{ matrix.target }}.txt
+            sbom-${{ matrix.target }}.json

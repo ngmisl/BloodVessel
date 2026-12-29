@@ -1,0 +1,241 @@
+namespace bloodvessel
+
+// OCI image-spec media types (https://github.com/opencontainers/image-spec).
+pub const MT_IMAGE_INDEX: str = "application/vnd.oci.image.index.v1+json"
+pub const MT_IMAGE_MANIFEST: str = "application/vnd.oci.image.manifest.v1+json"
+pub const MT_IMAGE_CONFIG: str = "application/vnd.oci.image.config.v1+json"
+pub const MT_LAYER_TAR: str = "application/vnd.oci.image.layer.v1.tar"
+pub const MT_LAYER_TAR_GZIP: str = "application/vnd.oci.image.layer.v1.tar+gzip"
+pub const MT_LAYER_TAR_ZSTD: str = "application/vnd.oci.image.layer.v1.tar+zstd"
+pub const MT_DOCKER_MANIFEST_LIST: str = "application/vnd.docker.distribution.manifest.list.v2+json"
+pub const MT_DOCKER_MANIFEST: str = "application/vnd.docker.distribution.manifest.v2+json"
+pub const MT_DOCKER_CONFIG: str = "application/vnd.docker.container.image.v1+json"
+
+@derive(Show)
+pub struct OciError {
+    msg: str,
+}
+
+@derive(Show)
+pub struct Platform {
+    os: str,
+    architecture: str,
+    variant: str,
+}
+
+pub struct Descriptor {
+    media_type: str,
+    digest: str,
+    size: u64,
+    platform: Option<Platform>,
+}
+
+pub struct Manifest {
+    schema_version: u64,
+    media_type: str,
+    config: Descriptor,
+    layers: Vec<Descriptor>,
+}
+
+pub struct ImageIndex {
+    schema_version: u64,
+    media_type: str,
+    manifests: Vec<Descriptor>,
+}
+
+fn is_layer_media_type(mt: str) -> bool {
+    mt == MT_LAYER_TAR || mt == MT_LAYER_TAR_GZIP || mt == MT_LAYER_TAR_ZSTD
+}
+
+fn is_config_media_type(mt: str) -> bool {
+    mt == MT_IMAGE_CONFIG || mt == MT_DOCKER_CONFIG
+}
+
+fn parse_platform(c: std.json.Cursor) -> Platform fails { std.json.Bad, OciError } {
+    if c.kind()? != .Object { fail OciError { msg: "platform must be an object" } }
+    let os = c.field("os")?.as_str()?
+    let architecture = c.field("architecture")?.as_str()?
+    let variant = match c.get_field("variant")? {
+        .Some(v) => v.as_str()?,
+        .None => "",
+    }
+    if os.len() == 0 || architecture.len() == 0 { fail OciError { msg: "platform os/architecture must be non-empty" } }
+    Platform { os, architecture, variant }
+}
+
+fn parse_descriptor(c: std.json.Cursor) -> Descriptor fails { std.json.Bad, OciError } {
+    if c.kind()? != .Object { fail OciError { msg: "descriptor must be an object" } }
+    let media_type = c.field("mediaType")?.as_str()?
+    let digest = c.field("digest")?.as_str()?
+    if !valid_digest(digest) { fail OciError { msg: "descriptor digest is not a canonical sha256 digest" } }
+    let size = c.field("size")?.as_u64()?
+    if size > MAX_BLOB_BYTES { fail OciError { msg: "descriptor size exceeds blob limit" } }
+    let platform = match c.get_field("platform")? {
+        .Some(p) => std.Option.Some(parse_platform(p)?),
+        .None => std.Option.None<Platform>,
+    }
+    Descriptor { media_type, digest, size, platform }
+}
+
+/// Parses and validates an OCI image manifest (or a Docker v2 manifest, which shares the shape).
+/// Parsing is streaming over the input buffer; the whole document is not copied into a DOM.
+pub fn parse_manifest(bytes: [u8]) -> Manifest fails { std.json.Bad, OciError } {
+    let c = std.json.Cursor.new(bytes)
+    if c.kind()? != .Object { fail OciError { msg: "manifest must be a JSON object" } }
+    let schema_version = c.field("schemaVersion")?.as_u64()?
+    if schema_version != 2 { fail OciError { msg: "unsupported manifest schemaVersion" } }
+    let media_type = match c.get_field("mediaType")? {
+        .Some(m) => m.as_str()?,
+        .None => MT_IMAGE_MANIFEST,
+    }
+    if media_type != MT_IMAGE_MANIFEST && media_type != MT_DOCKER_MANIFEST {
+        fail OciError { msg: "unsupported manifest mediaType" }
+    }
+    let config = parse_descriptor(c.field("config")?)?
+    if !is_config_media_type(config.media_type) { fail OciError { msg: "config descriptor has a non-config mediaType" } }
+    let layers_cursor = c.field("layers")?
+    if layers_cursor.kind()? != .Array { fail OciError { msg: "manifest layers must be an array" } }
+    let layers: Vec<Descriptor> = []
+    loop {
+        match layers_cursor.next_elem()? {
+            .Some(e) => {
+                let d = parse_descriptor(e)?
+                if !is_layer_media_type(d.media_type) { fail OciError { msg: "layer descriptor has a non-layer mediaType" } }
+                layers.push(d)
+            },
+            .None => break,
+        }
+    }
+    Manifest { schema_version, media_type, config, layers }
+}
+
+/// Parses and validates an OCI image index (or a Docker manifest list).
+pub fn parse_index(bytes: [u8]) -> ImageIndex fails { std.json.Bad, OciError } {
+    let c = std.json.Cursor.new(bytes)
+    if c.kind()? != .Object { fail OciError { msg: "index must be a JSON object" } }
+    let schema_version = c.field("schemaVersion")?.as_u64()?
+    if schema_version != 2 { fail OciError { msg: "unsupported index schemaVersion" } }
+    let media_type = match c.get_field("mediaType")? {
+        .Some(m) => m.as_str()?,
+        .None => MT_IMAGE_INDEX,
+    }
+    if media_type != MT_IMAGE_INDEX && media_type != MT_DOCKER_MANIFEST_LIST {
+        fail OciError { msg: "unsupported index mediaType" }
+    }
+    let manifests_cursor = c.field("manifests")?
+    if manifests_cursor.kind()? != .Array { fail OciError { msg: "index manifests must be an array" } }
+    let manifests: Vec<Descriptor> = []
+    loop {
+        match manifests_cursor.next_elem()? {
+            .Some(e) => {
+                let d = parse_descriptor(e)?
+                if d.media_type != MT_IMAGE_MANIFEST && d.media_type != MT_DOCKER_MANIFEST {
+                    fail OciError { msg: "index entry is not an image manifest" }
+                }
+                manifests.push(d)
+            },
+            .None => break,
+        }
+    }
+    ImageIndex { schema_version, media_type, manifests }
+}
+
+/// Selects the best manifest descriptor for a requested platform.
+/// Preference order: exact os/arch/variant, then os/arch with empty variant, then any variant.
+pub fn select_platform(manifests: [Descriptor], os: str, architecture: str, variant: str) -> Option<Descriptor> {
+    for d in manifests {
+        match d.platform {
+            .Some(p) => {
+                if p.os == os && p.architecture == architecture && p.variant == variant {
+                    return .Some(d.clone())
+                }
+            },
+            .None => {},
+        }
+    }
+    if variant != "" {
+        for d in manifests {
+            match d.platform {
+                .Some(p) => {
+                    if p.os == os && p.architecture == architecture && p.variant == "" {
+                        return .Some(d.clone())
+                    }
+                },
+                .None => {},
+            }
+        }
+    }
+    for d in manifests {
+        match d.platform {
+            .Some(p) => {
+                if p.os == os && p.architecture == architecture { return .Some(d.clone()) }
+            },
+            .None => {},
+        }
+    }
+    .None
+}
+
+test "parse a valid OCI manifest" {
+    let body = "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"config\":{\"mediaType\":\"application/vnd.oci.image.config.v1+json\",\"digest\":\"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\",\"size\":2},\"layers\":[{\"mediaType\":\"application/vnd.oci.image.layer.v1.tar+gzip\",\"digest\":\"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\",\"size\":3}]}"
+    let m = parse_manifest(std.bytes.of_str(body).view_of())?
+    assert m.schema_version == 2
+    assert m.config.digest == "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    assert m.config.size == 2
+    assert m.layers.len() == 1
+    assert m.layers[0].size == 3
+}
+
+test "reject malformed manifests" {
+    // not an object
+    assert (try parse_manifest(std.bytes.of_str("[]").view_of())).ok() is .None
+    // wrong schema version
+    assert (try parse_manifest(std.bytes.of_str("{\"schemaVersion\":1}").view_of())).ok() is .None
+    // non-canonical digest in config
+    let bad = "{\"schemaVersion\":2,\"config\":{\"mediaType\":\"application/vnd.oci.image.config.v1+json\",\"digest\":\"sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD\",\"size\":2},\"layers\":[]}"
+    assert (try parse_manifest(std.bytes.of_str(bad).view_of())).ok() is .None
+    // layer with config media type
+    let bad2 = "{\"schemaVersion\":2,\"config\":{\"mediaType\":\"application/vnd.oci.image.config.v1+json\",\"digest\":\"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\",\"size\":2},\"layers\":[{\"mediaType\":\"application/vnd.oci.image.config.v1+json\",\"digest\":\"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\",\"size\":3}]}"
+    assert (try parse_manifest(std.bytes.of_str(bad2).view_of())).ok() is .None
+    // broken JSON
+    assert (try parse_manifest(std.bytes.of_str("{\"schemaVersion\":").view_of())).ok() is .None
+}
+
+test "parse index and select platform" {
+    let body = "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.index.v1+json\",\"manifests\":[{\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"digest\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"size\":700,\"platform\":{\"os\":\"linux\",\"architecture\":\"amd64\"}},{\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"digest\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\",\"size\":800,\"platform\":{\"os\":\"linux\",\"architecture\":\"arm64\",\"variant\":\"v8\"}}]}"
+    let idx = parse_index(std.bytes.of_str(body).view_of())?
+    assert idx.manifests.len() == 2
+    let pick = select_platform(idx.manifests.view_of(), "linux", "arm64", "v8")
+    assert pick is .Some(_)
+    match pick {
+        .Some(d) => assert d.digest == "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        .None => assert false,
+    }
+    // fall back to empty-variant entry for amd64
+    match select_platform(idx.manifests.view_of(), "linux", "amd64", "v8") {
+        .Some(d) => assert d.digest == "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        .None => assert false,
+    }
+    assert (select_platform(idx.manifests.view_of(), "windows", "amd64", "")) is .None
+}
+
+test "manifest parser fails closed on adversarial input" {
+    // deeply nested JSON must hit the depth limit, not stack-overflow
+    let deep = std.text.with_capacity(20000)
+    for _ in 0..4000 { std.text.push(mut deep, "[") }
+    assert (try parse_manifest(std.bytes.of_str(deep).view_of().to_vec().view_of())).ok() is .None
+    // size as a string, not a number
+    let s1 = "{\"schemaVersion\":2,\"config\":{\"mediaType\":\"application/vnd.oci.image.config.v1+json\",\"digest\":\"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\",\"size\":\"2\"},\"layers\":[]}"
+    assert (try parse_manifest(std.bytes.of_str(s1).view_of().to_vec().view_of())).ok() is .None
+    // descriptor size beyond the blob limit
+    let s2 = "{\"schemaVersion\":2,\"config\":{\"mediaType\":\"application/vnd.oci.image.config.v1+json\",\"digest\":\"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\",\"size\":99999999999999},\"layers\":[]}"
+    assert (try parse_manifest(std.bytes.of_str(s2).view_of().to_vec().view_of())).ok() is .None
+    // negative size
+    let s3 = "{\"schemaVersion\":2,\"config\":{\"mediaType\":\"application/vnd.oci.image.config.v1+json\",\"digest\":\"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\",\"size\":-1},\"layers\":[]}"
+    assert (try parse_manifest(std.bytes.of_str(s3).view_of().to_vec().view_of())).ok() is .None
+    // digest with path-traversal characters
+    let s4 = "{\"schemaVersion\":2,\"config\":{\"mediaType\":\"application/vnd.oci.image.config.v1+json\",\"digest\":\"sha256:../../etc/passwd0000000000000000000000000000000000000000000000000000\",\"size\":2},\"layers\":[]}"
+    assert (try parse_manifest(std.bytes.of_str(s4).view_of().to_vec().view_of())).ok() is .None
+    // empty input
+    assert (try parse_manifest(std.bytes.of_str("").view_of())).ok() is .None
+}

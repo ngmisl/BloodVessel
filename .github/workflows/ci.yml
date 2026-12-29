@@ -1,0 +1,45 @@
+# Cross-platform CI matrix. Compilation alone does not constitute platform support:
+# every job runs the real test suite and CLI smoke test on that OS/arch.
+# Blood toolchain is installed from the official anomalyco/blood releases.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: x86_64
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+          - os: macos-15
+            arch: aarch64
+          - os: windows-2022
+            arch: x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood toolchain
+        run: |
+          curl -L -o blood.tgz "https://github.com/anomalyco/blood/releases/latest/download/blood-${{ matrix.arch }}-${{ matrix.os == 'windows-2022' && 'windows' || (matrix.os == 'macos-15' && 'macos' || 'linux') }}.tgz"
+          tar xzf blood.tgz
+          echo "$PWD" >> "$GITHUB_PATH"
+      - name: Unit tests
+        run: blood test
+      - name: Release build
+        run: blood build --release
+      - name: CLI smoke test
+        run: bash ci/smoke.sh ./bloodvessel${{ matrix.os == 'windows-2022' && '.exe' || '' }}
+      - name: Metrics snapshot
+        run: bash ci/metrics.sh ./bloodvessel${{ matrix.os == 'windows-2022' && '.exe' || '' }} docs/metrics/ci-${{ matrix.os }}-${{ matrix.arch }}.json
+      - name: Upload metrics artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: metrics-${{ matrix.os }}-${{ matrix.arch }}
+          path: docs/metrics/ci-${{ matrix.os }}-${{ matrix.arch }}.json

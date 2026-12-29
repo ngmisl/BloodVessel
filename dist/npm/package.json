@@ -1,0 +1,38 @@
+{
+  "name": "bloodvessel",
+  "version": "0.1.0",
+  "description": "Blood-native container engine (experimental): verified OCI image core, content-addressed store, OCI runtime bundles. Linux/macOS/Windows binaries via optional platform packages.",
+  "license": "MIT",
+  "bin": {
+    "bloodvessel": "bin/bloodvessel.js"
+  },
+  "files": [
+    "bin/",
+    "README.md"
+  ],
+  "optionalDependencies": {
+    "@bloodvessel/bin-linux-x64": "0.1.0",
+    "@bloodvessel/bin-linux-arm64": "0.1.0",
+    "@bloodvessel/bin-darwin-arm64": "0.1.0",
+    "@bloodvessel/bin-darwin-x64": "0.1.0",
+    "@bloodvessel/bin-win-x64": "0.1.0"
+  },
+  "scripts": {
+    "postinstall": "node bin/bloodvessel.js --version"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "oci",
+    "container",
+    "blood-lang"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bloodvessel/bloodvessel.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

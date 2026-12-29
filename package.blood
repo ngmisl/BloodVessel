@@ -1,0 +1,6 @@
+Package {
+    name: "bloodvessel"
+    version: "0.1.0"
+    entry: "bloodvessel.main"
+    deps: []
+}

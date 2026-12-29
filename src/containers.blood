@@ -1,0 +1,178 @@
+namespace bloodvessel
+
+// Persistent container state: JSON records under <root>/containers/<id>.json written
+// atomically, with a log file per container. run/ps/stop/rm/logs/inspect are built on this.
+
+@derive(Show)
+pub struct ContainerError {
+    msg: str,
+}
+
+pub struct ContainerRecord {
+    id: str,
+    image: str,
+    state: str, // "running" | "exited"
+    exit_code: i64,
+    bundle_dir: str,
+}
+
+pub fn containers_dir(root: str) -> str {
+    std.path.join_in(std.path.host_flavor(), root, "containers")
+}
+
+fn record_path(root: str, id: str) -> str {
+    std.path.join_in(std.path.host_flavor(), containers_dir(root), std.text.concat(id, ".json"))
+}
+
+pub fn valid_container_id(id: str) -> bool {
+    if id.len() == 0 || id.len() > 128 { return false }
+    for b in std.bytes.of_str(id).view_of() {
+        let ok = (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 95u8
+        if !ok { return false }
+    }
+    true
+}
+
+fn record_json(r: ContainerRecord) -> str {
+    let s = std.text.with_capacity(256)
+    std.text.push(mut s, "{\"id\":\"${r.id}\",\"image\":\"${r.image}\",\"state\":\"${r.state}\",\"exit_code\":${r.exit_code},\"bundle_dir\":\"")
+    json_escape_into(mut s, r.bundle_dir)
+    std.text.push(mut s, "\"}")
+    s
+}
+
+/// Creates a container record (state "running") atomically. Fails if the id is taken.
+pub struct NewContainer {
+    root: str,
+    id: str,
+    image: str,
+    bundle_dir: str,
+}
+
+pub fn create_container(req: NewContainer) -> ContainerRecord needs { std.sys.Fs } fails { std.sys.IoError, ContainerError } {
+    let root = req.root
+    let id = req.id
+    let image = req.image
+    let bundle_dir = req.bundle_dir
+    if !valid_container_id(id) { fail ContainerError { msg: "invalid container id" } }
+    if !valid_digest(image) { fail ContainerError { msg: "invalid image digest" } }
+    std.sys.Fs.make_dir_all(containers_dir(root))?
+    let p = record_path(root, id)
+    if std.sys.Fs.exists(p)? { fail ContainerError { msg: "container id already exists" } }
+    let r = ContainerRecord { id: id.clone(), image: image.clone(), state: "running", exit_code: -1, bundle_dir: bundle_dir.clone() }
+    std.sys.Fs.write_atomic(p, std.bytes.of_str(record_json(r)).view_of())?
+    r
+}
+
+/// Updates state/exit code atomically.
+pub fn finish_container(root: str, id: str, exit_code: i64) -> ContainerRecord needs { std.sys.Fs } fails { std.sys.IoError, ContainerError, std.json.Bad } {
+    let r = load_container(root, id)?
+    let r2 = ContainerRecord { id: r.id, image: r.image, state: "exited", exit_code, bundle_dir: r.bundle_dir }
+    std.sys.Fs.write_atomic(record_path(root, id), std.bytes.of_str(record_json(r2)).view_of())?
+    r2
+}
+
+pub fn load_container(root: str, id: str) -> ContainerRecord needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, ContainerError } {
+    if !valid_container_id(id) { fail ContainerError { msg: "invalid container id" } }
+    let p = record_path(root, id)
+    if !std.sys.Fs.exists(p)? { fail ContainerError { msg: "no such container" } }
+    let bytes = std.sys.Fs.read(p)?
+    let c = std.json.Cursor.new(bytes.view_of())
+    let id2 = c.field("id")?.as_str()?
+    let image = c.field("image")?.as_str()?
+    let state = c.field("state")?.as_str()?
+    let exit_code = c.field("exit_code")?.as_i64()?
+    let bundle_dir = c.field("bundle_dir")?.as_str()?
+    if id2 != id { fail ContainerError { msg: "container record id mismatch" } }
+    ContainerRecord { id: id2, image, state, exit_code, bundle_dir }
+}
+
+pub fn list_containers(root: str) -> Vec<ContainerRecord> needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, ContainerError } {
+    let dir = containers_dir(root)
+    if !std.sys.Fs.exists(dir)? { return [] }
+    let entries = std.sys.Fs.list(dir)?
+    let out: Vec<ContainerRecord> = []
+    for e in entries {
+        if std.text.ends_with(e.name, ".json") {
+            let id = e.name[..e.name.len() - 5].clone()
+            out.push(load_container(root, id)?)
+        }
+    }
+    out
+}
+
+/// Removes a container record and its bundle dir. Refuses while running.
+pub fn remove_container(root: str, id: str) -> ContainerRecord needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, ContainerError } {
+    let r = load_container(root, id)?
+    if r.state == "running" { fail ContainerError { msg: "container is running; stop it first" } }
+    std.sys.Fs.remove(record_path(root, id))?
+    if std.sys.Fs.exists(r.bundle_dir)? { std.sys.Fs.remove_tree(r.bundle_dir)? }
+    r
+}
+
+pub fn container_log_path(root: str, id: str) -> str {
+    std.path.join_in(std.path.host_flavor(), containers_dir(root), std.text.concat(id, ".log"))
+}
+
+/// Removes an image record and any blobs no other image references (refcount by scanning
+/// all remaining image records).
+pub fn remove_image(root: str, manifest_digest: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, LayoutError } {
+    if !valid_digest(manifest_digest) { fail LayoutError { msg: "invalid manifest digest" } }
+    let rec_path = image_record_path(root, manifest_digest)
+    if !std.sys.Fs.exists(rec_path)? { fail LayoutError { msg: "no such image" } }
+    let rec = load_image_record(root, manifest_digest)?
+    std.sys.Fs.remove(rec_path)?
+    // collect digests still referenced by remaining images
+    let images_dir = std.path.join_in(std.path.host_flavor(), root, "images")
+    let referenced: Vec<str> = []
+    if std.sys.Fs.exists(images_dir)? {
+        for e in std.sys.Fs.list(images_dir)? {
+            if std.text.ends_with(e.name, ".json") || e.name.len() == 64 {
+                let d = if std.text.ends_with(e.name, ".json") { std.text.concat("sha256:", e.name[..59].clone()) } else { std.text.concat("sha256:", e.name) }
+                let loaded: Option<ImageRecord> = try load_image_record(root, d)
+                match loaded {
+                    .Some(r) => {
+                        referenced.push(r.config_digest)
+                        for l in r.layers.view_of() { referenced.push(l.clone()) }
+                        referenced.push(r.manifest_digest)
+                    },
+                    .None => {},
+                }
+            }
+        }
+    }
+    let removed: u64 = 0
+    let candidates: Vec<str> = []
+    candidates.push(rec.config_digest)
+    for l in rec.layers.view_of() { candidates.push(l.clone()) }
+    candidates.push(rec.manifest_digest)
+    for c in candidates.view_of() {
+        let used = for r in referenced.view_of() { if r == c { break true } } else { false }
+        if !used {
+            if checked_blob_path(root, c) is .Some(p) {
+                if std.sys.Fs.exists(p)? { std.sys.Fs.remove(p)?; removed += 1 }
+            }
+        }
+    }
+    removed
+}
+
+test "container lifecycle and image refcount removal" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/store/bundles/b1/rootfs")?
+        std.sys.Fs.write("/store/bundles/b1/rootfs/x", b"x")?
+        let r = create_container(NewContainer { root: "/store", id: "web-1", image: "sha256:1111111111111111111111111111111111111111111111111111111111111111", bundle_dir: "/store/bundles/b1" })?
+        assert r.state == "running"
+        assert (try create_container(NewContainer { root: "/store", id: "web-1", image: "sha256:1111111111111111111111111111111111111111111111111111111111111111", bundle_dir: "/store/bundles/b1" })).ok() is .None
+        assert (try remove_container("/store", "web-1")).ok() is .None // running: refused
+        let done = finish_container("/store", "web-1", 0)?
+        assert done.state == "exited" && done.exit_code == 0
+        let all = list_containers("/store")?
+        assert all.len() == 1 && all[0].id == "web-1"
+        let _ = remove_container("/store", "web-1")?
+        assert list_containers("/store")?.len() == 0
+        assert !std.sys.Fs.exists("/store/bundles/b1")?
+        assert (try load_container("/store", "web-1")).ok() is .None
+        assert (try create_container(NewContainer { root: "/store", id: "bad id!", image: "sha256:1111111111111111111111111111111111111111111111111111111111111111", bundle_dir: "/b" })).ok() is .None
+    }
+}

@@ -1,0 +1,408 @@
+namespace bloodvessel
+
+priv const HELP: str = "BloodVessel 0.1.0 (experimental)\nUsage:\n  bloodvessel digest FILE\n  bloodvessel verify FILE SHA256_DIGEST SIZE_BYTES\n  bloodvessel put FILE ROOT            store FILE in content-addressed store ROOT\n  bloodvessel has DIGEST ROOT          check whether DIGEST is present in ROOT\n  bloodvessel store-verify DIGEST ROOT  re-hash a stored blob and check its digest\n  bloodvessel manifest FILE            parse an OCI/Docker image manifest and print a summary\n  bloodvessel index FILE OS ARCH       parse an image index and print the selected manifest digest\n  bloodvessel doctor                   print a machine-readable JSON environment/capability report
+  bloodvessel import-layout DIR ROOT OS ARCH   verify and import an OCI layout into store ROOT
+  bloodvessel images ROOT               list imported image manifest digests
+  bloodvessel sweep ROOT                remove stale temporary blobs from interrupted writes
+  bloodvessel bundle DIGEST ROOT DIR   assemble rootfs + OCI config.json into DIR (no execution)
+  bloodvessel run DIGEST ROOT [CMD...]  assemble and execute via an OCI runtime (runc/crun)
+  bloodvessel ps ROOT                  list containers (id, image, state, exit code)
+  bloodvessel stop ROOT ID             stop a running container via the OCI runtime
+  bloodvessel rm ROOT ID               remove an exited container and its bundle
+  bloodvessel logs ROOT ID              print a container's captured output
+  bloodvessel inspect ROOT DIGEST_OR_ID print an image or container record as JSON
+  bloodvessel rmi ROOT DIGEST         remove an image and unreferenced blobs
+  bloodvessel extract DIGEST ROOT DEST extract a stored layer blob (tar or tar+gzip) into DEST
+  bloodvessel --version\n"
+
+priv fn find_in_path(program: str) -> bool needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    if std.text.contains(program, "/") {
+        return std.sys.Fs.exists(program)?
+    }
+    match std.sys.Env.var("PATH") {
+        .Some(p) => {
+            let dirs = std.path.split_paths(p)
+            for d in dirs {
+                let candidate = std.path.join_in(std.path.host_flavor(), d, std.text.concat(program, std.os.EXE_SUFFIX))
+                if std.sys.Fs.exists(candidate)? { return true }
+            }
+            false
+        },
+        .None => false,
+    }
+}
+
+priv fn output(s: str) -> u8 needs { std.sys.Stdio } {
+    match try std.sys.Stdio.write_out(std.bytes.of_str(s).view_of()) {
+        .Ok(_) => 0u8,
+        .Err(_) => 1u8,
+    }
+}
+
+pub fn run(argv: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    if argv.len() == 0 || (argv.len() == 1 && (argv[0] == "--help" || argv[0] == "help")) {
+        return output(HELP)
+    }
+    if argv.len() == 1 && argv[0] == "--version" { return output("bloodvessel 0.1.0\n") }
+    if argv.len() == 2 && argv[0] == "digest" {
+        return try {
+            let info = hash_blob(argv[1])?
+            output("${info.digest} ${info.size}\n")
+        } catch {
+            BlobError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); 1u8 },
+            e => { std.sys.Stdio.eprintln("bloodvessel: I/O failure"); 1u8 },
+        }
+    }
+    if argv.len() == 4 && argv[0] == "verify" {
+        let size = try { std.num.parse_u64(argv[3])? } catch {
+            e => { std.sys.Stdio.eprintln("bloodvessel: invalid size"); return 2u8 },
+        }
+        return try {
+            let info = verify_blob(argv[1], argv[2], size)?
+            output("verified ${info.digest} ${info.size}\n")
+        } catch {
+            BlobError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); 1u8 },
+            e => { std.sys.Stdio.eprintln("bloodvessel: I/O failure"); 1u8 },
+        }
+    }
+    if argv.len() == 3 && argv[0] == "put" {
+        return try {
+            let info = put_file(argv[2], argv[1])?
+            output("stored ${info.digest} ${info.size}\n")
+        } catch {
+            BlobError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); 1u8 },
+            e => { std.sys.Stdio.eprintln("bloodvessel: I/O failure"); 1u8 },
+        }
+    }
+    if argv.len() == 3 && argv[0] == "has" {
+        return try {
+            if has_blob(argv[2], argv[1])? { output("present\n") } else { output("absent\n") }
+        } catch {
+            BlobError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); 1u8 },
+            e => { std.sys.Stdio.eprintln("bloodvessel: I/O failure"); 1u8 },
+        }
+    }
+    if argv.len() == 3 && argv[0] == "store-verify" {
+        return try {
+            let info = verify_stored(argv[2], argv[1])?
+            output("verified ${info.digest} ${info.size}\n")
+        } catch {
+            BlobError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); 1u8 },
+            e => { std.sys.Stdio.eprintln("bloodvessel: I/O failure"); 1u8 },
+        }
+    }
+    if argv.len() == 2 && argv[0] == "manifest" {
+        return try {
+            let bytes = std.sys.Fs.read(argv[1])?
+            let m = parse_manifest(bytes.view_of())?
+            let s = std.text.with_capacity(256)
+            std.text.push(mut s, "mediaType ${m.media_type}\n")
+            std.text.push(mut s, "config ${m.config.digest} ${m.config.size}\n")
+            std.text.push(mut s, "layers ${m.layers.len()}\n")
+            for d in m.layers.view_of() {
+                std.text.push(mut s, "layer ${d.digest} ${d.size} ${d.media_type}\n")
+            }
+            output(s)
+        } catch {
+            OciError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); 1u8 },
+            e => { std.sys.Stdio.eprintln("bloodvessel: parse or I/O failure"); 1u8 },
+        }
+    }
+    if argv.len() == 4 && argv[0] == "index" {
+        return try {
+            let bytes = std.sys.Fs.read(argv[1])?
+            let idx = parse_index(bytes.view_of())?
+            match select_platform(idx.manifests.view_of(), argv[2], argv[3], "") {
+                .Some(d) => output("selected ${d.digest} ${d.size}\n"),
+                .None => { std.sys.Stdio.eprintln("bloodvessel: no matching platform"); 1u8 },
+            }
+        } catch {
+            OciError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); 1u8 },
+            e => { std.sys.Stdio.eprintln("bloodvessel: parse or I/O failure"); 1u8 },
+        }
+    }
+    if argv.len() == 5 && argv[0] == "import-layout" {
+        return try {
+            let rec = import_layout(ImportRequest { dir: argv[1].clone(), root: argv[2].clone(), os: argv[3].clone(), arch: argv[4].clone() })?
+            output("imported ${rec.manifest_digest} layers=${rec.layers.len()} os=${rec.os} arch=${rec.architecture}\n")
+        } catch {
+            LayoutError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); 1u8 },
+            OciError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); 1u8 },
+            BlobError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); 1u8 },
+            e => { std.sys.Stdio.eprintln("bloodvessel: I/O failure"); 1u8 },
+        }
+    }
+    if argv.len() == 2 && argv[0] == "images" {
+        return try {
+            let images = list_images(argv[1])?
+            for d in images.view_of() { output("$d\n") }
+            0u8
+        } catch {
+            std.sys.IoError => { std.sys.Stdio.eprintln("bloodvessel: I/O failure"); 1u8 },
+        }
+    }
+    if argv.len() == 4 && argv[0] == "extract" {
+        return try {
+            let info = verify_stored(argv[2], argv[1])?
+            let p = match checked_blob_path(argv[2], argv[1]) { .Some(p) => p, .None => { std.sys.Stdio.eprintln("bloodvessel: invalid digest"); return 2u8 } }
+            if !std.sys.Fs.exists(p)? { std.sys.Stdio.eprintln("bloodvessel: blob not present in store"); return 1u8 }
+            let data = std.sys.Fs.read(p)?
+            let tar_bytes = if data.len() >= 2 && data[0] == 0x1f && data[1] == 0x8b {
+                gunzip(data.view_of(), MAX_BLOB_BYTES)?
+            } else {
+                data
+            }
+            let (created, wh) = extract_tar(tar_bytes.view_of(), argv[3], MAX_BLOB_BYTES)?
+            output("extracted ${info.digest} entries=$created whiteouts=$wh\n")
+        } catch {
+            BlobError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); 1u8 },
+            TarError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); 1u8 },
+            GzipError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); 1u8 },
+            e => { std.sys.Stdio.eprintln("bloodvessel: I/O failure"); 1u8 },
+        }
+    }
+    if argv.len() == 4 && argv[0] == "bundle" {
+        return try {
+            let rec = load_image_record(argv[2], argv[1])?
+            std.sys.Fs.make_dir_all(argv[3])?
+            let no_args: Vec<str> = []
+            let created = make_bundle(argv[2], rec, argv[3], no_args.view_of())?
+            output("bundle ${rec.manifest_digest} entries=$created dir=${argv[3]}\n")
+        } catch {
+            LayoutError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); 1u8 },
+            OciError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); 1u8 },
+            BundleError2 { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); 1u8 },
+            BlobError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); 1u8 },
+            TarError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); 1u8 },
+            GzipError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); 1u8 },
+            std.json.Bad => { std.sys.Stdio.eprintln("bloodvessel: malformed image record"); 1u8 },
+            std.sys.IoError => { std.sys.Stdio.eprintln("bloodvessel: I/O failure"); 1u8 },
+            e => { std.sys.Stdio.eprintln("bloodvessel: layer decompression or parse failed"); 1u8 },
+        }
+    }
+    if argv.len() >= 3 && argv[0] == "run" {
+        // assemble the bundle, then delegate execution to an audited OCI runtime
+        let bundle_dir = std.path.join_in(std.path.host_flavor(), argv[2], std.text.concat("bundles/", argv[1][7..].clone()))
+        let rec = try {
+            load_image_record(argv[2], argv[1])?
+        } catch {
+            LayoutError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); return 1u8 },
+            std.json.Bad => { std.sys.Stdio.eprintln("bloodvessel: malformed image record"); return 1u8 },
+            std.sys.IoError => { std.sys.Stdio.eprintln("bloodvessel: I/O failure"); return 1u8 },
+        }
+        try {
+            std.sys.Fs.make_dir_all(bundle_dir)?
+        } catch {
+            std.sys.IoError => { std.sys.Stdio.eprintln("bloodvessel: cannot create bundle dir"); return 1u8 },
+        }
+        let cmd_args: Vec<str> = []
+        let i = 3
+        while i < argv.len() { cmd_args.push(argv[i].clone()); i += 1 }
+        let assembled = try {
+            make_bundle(argv[2], rec, bundle_dir, cmd_args.view_of())?
+        } catch {
+            BundleError2 { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); return 1u8 },
+            OciError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); return 1u8 },
+            BlobError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); return 1u8 },
+            TarError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); return 1u8 },
+            GzipError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); return 1u8 },
+            e => { std.sys.Stdio.eprintln("bloodvessel: bundle assembly failed"); return 1u8 },
+        }
+        let _ = assembled
+        let runtime = match std.sys.Env.var("BLOODVESSEL_RUNTIME") {
+            .Some(r) => r,
+            .None => "runc",
+        }
+        let container_id = match std.sys.Env.var("BLOODVESSEL_CONTAINER_NAME") {
+            .Some(n) => n,
+            .None => std.text.concat("bv-", argv[1][7..].clone()),
+        }
+        let rec0 = try {
+            create_container(NewContainer { root: argv[2].clone(), id: container_id.clone(), image: argv[1].clone(), bundle_dir: bundle_dir.clone() })?
+        } catch {
+            ContainerError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); return 1u8 },
+            std.sys.IoError => { std.sys.Stdio.eprintln("bloodvessel: I/O failure"); return 1u8 },
+        }
+        let _ = rec0
+        let cmd = std.sys.command(runtime)
+        std.sys.arg(mut cmd, "run")
+        std.sys.arg(mut cmd, "--bundle")
+        std.sys.arg(mut cmd, bundle_dir)
+        std.sys.arg(mut cmd, container_id)
+        cmd.stdout = .Capture
+        cmd.stderr = .Capture
+        cmd.timeout_ns = 0u64
+        let out = try {
+            std.sys.Process.run_status(cmd)?
+        } catch {
+            std.sys.IoError => {
+                std.sys.Stdio.eprintln("bloodvessel: OCI runtime '$runtime' not available.")
+                std.sys.Stdio.eprintln("bloodvessel: on Linux install runc or crun; on macOS a Linux VM is required for container execution.")
+                let fr: Option<ContainerRecord> = try { finish_container(argv[2], container_id, 127i64)? }
+                match fr { .Some(_) => {}, .None => {} }
+                return 1u8
+            },
+        }
+        let log_path = container_log_path(argv[2], container_id)
+        let log_text = std.text.concat(out.stdout, out.stderr)
+        let lw: Option<()> = try { std.sys.Fs.write(log_path, std.bytes.of_str(log_text).view_of().to_vec())? }
+        match lw { .Some(_) => {}, .None => {} }
+        if out.stdout.len() > 0 { output(out.stdout) }
+        if out.stderr.len() > 0 { std.sys.Stdio.eprintln(out.stderr) }
+        let code = match out.status {
+            .Code { code } => code,
+            .Signal { number } => 128u8 + number,
+            .Unknown => 1u8,
+        }
+        let exit_i: i64 = code.to_i64()
+        let fr: Option<ContainerRecord> = try { finish_container(argv[2], container_id, exit_i)? }
+        match fr { .Some(_) => {}, .None => {} }
+        code
+    }
+    if argv.len() == 2 && argv[0] == "ps" {
+        return try {
+            let all = list_containers(argv[1])?
+            for c in all.view_of() { output("${c.id} ${c.image} ${c.state} ${c.exit_code}\n") }
+            0u8
+        } catch {
+            ContainerError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); 1u8 },
+            std.json.Bad => { std.sys.Stdio.eprintln("bloodvessel: corrupt container record"); 1u8 },
+            std.sys.IoError => { std.sys.Stdio.eprintln("bloodvessel: I/O failure"); 1u8 },
+        }
+    }
+    if argv.len() == 3 && argv[0] == "stop" {
+        return try {
+            let c = load_container(argv[1], argv[2])?
+            if c.state != "running" { std.sys.Stdio.eprintln("bloodvessel: container not running"); return 1u8 }
+            let runtime = match std.sys.Env.var("BLOODVESSEL_RUNTIME") { .Some(r) => r, .None => "runc" }
+            let cmd = std.sys.command(runtime)
+            std.sys.arg(mut cmd, "kill")
+            std.sys.arg(mut cmd, argv[2].clone())
+            std.sys.arg(mut cmd, "SIGTERM")
+            cmd.stdout = .Null
+            cmd.stderr = .Capture
+            cmd.timeout_ns = 10000000000u64
+            let out = std.sys.Process.run_status(cmd)?
+            match out.status {
+                .Code { code } => {
+                    if code == 0u8 {
+                        let fr: Option<ContainerRecord> = try { finish_container(argv[1], argv[2].clone(), 0i64)? }
+                        match fr { .Some(_) => {}, .None => {} }
+                        output("stopped ${argv[2]}\n")
+                    } else {
+                        std.sys.Stdio.eprintln("bloodvessel: runtime kill failed (${out.stderr})")
+                        1u8
+                    }
+                },
+                _ => { std.sys.Stdio.eprintln("bloodvessel: runtime kill failed"); 1u8 },
+            }
+        } catch {
+            ContainerError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); 1u8 },
+            std.json.Bad => { std.sys.Stdio.eprintln("bloodvessel: corrupt container record"); 1u8 },
+            std.sys.IoError => { std.sys.Stdio.eprintln("bloodvessel: runtime not available or I/O failure"); 1u8 },
+        }
+    }
+    if argv.len() == 3 && argv[0] == "rm" {
+        return try {
+            let c = remove_container(argv[1], argv[2])?
+            output("removed ${c.id}\n")
+        } catch {
+            ContainerError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); 1u8 },
+            std.json.Bad => { std.sys.Stdio.eprintln("bloodvessel: corrupt container record"); 1u8 },
+            std.sys.IoError => { std.sys.Stdio.eprintln("bloodvessel: I/O failure"); 1u8 },
+        }
+    }
+    if argv.len() == 3 && argv[0] == "logs" {
+        return try {
+            let p = container_log_path(argv[1], argv[2])
+            if !std.sys.Fs.exists(p)? { std.sys.Stdio.eprintln("bloodvessel: no logs for container"); return 1u8 }
+            let text = std.sys.Fs.read_text(p)?
+            output(text)
+        } catch {
+            std.sys.IoError => { std.sys.Stdio.eprintln("bloodvessel: I/O failure"); 1u8 },
+            std.Malformed => { std.sys.Stdio.eprintln("bloodvessel: log is not valid UTF-8"); 1u8 },
+        }
+    }
+    if argv.len() == 3 && argv[0] == "inspect" {
+        return try {
+            let p = image_record_path(argv[1], argv[2])
+            if std.sys.Fs.exists(p)? {
+                let text = std.sys.Fs.read_text(p)?
+                output("$text\n")
+            } else {
+                let c = load_container(argv[1], argv[2])?
+                let j = std.text.with_capacity(256)
+                std.text.push(mut j, "{\"id\":\"${c.id}\",\"image\":\"${c.image}\",\"state\":\"${c.state}\",\"exit_code\":${c.exit_code},\"bundle_dir\":\"${c.bundle_dir}\"}")
+                output("$j\n")
+            }
+            0u8
+        } catch {
+            ContainerError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); 1u8 },
+            std.json.Bad => { std.sys.Stdio.eprintln("bloodvessel: corrupt record"); 1u8 },
+            std.sys.IoError => { std.sys.Stdio.eprintln("bloodvessel: I/O failure"); 1u8 },
+            std.Malformed => { std.sys.Stdio.eprintln("bloodvessel: malformed record"); 1u8 },
+        }
+    }
+    if argv.len() == 3 && argv[0] == "rmi" {
+        return try {
+            let n = remove_image(argv[1], argv[2])?
+            output("removed ${argv[2]} blobs=$n\n")
+        } catch {
+            LayoutError { msg } => { std.sys.Stdio.eprintln("bloodvessel: $msg"); 1u8 },
+            std.json.Bad => { std.sys.Stdio.eprintln("bloodvessel: corrupt image record"); 1u8 },
+            std.sys.IoError => { std.sys.Stdio.eprintln("bloodvessel: I/O failure"); 1u8 },
+        }
+    }
+    if argv.len() == 2 && argv[0] == "sweep" {
+        return try {
+            let n = sweep_temps(argv[1])?
+            output("swept $n\n")
+        } catch {
+            std.sys.IoError => { std.sys.Stdio.eprintln("bloodvessel: I/O failure"); 1u8 },
+        }
+    }
+    if argv.len() == 1 && argv[0] == "doctor" {
+        let os_name = match std.os.target() {
+            .Linux => "linux",
+            .MacOs => "macos",
+            .Windows => "windows",
+            .Wasm => "wasm",
+        }
+        let arch_name = match std.os.host_arch() {
+            .Some(a) => match a {
+                .X86_64 => "x86_64",
+                .Aarch64 => "aarch64",
+            },
+            .None => "unknown",
+        }
+        let store = match std.sys.Env.var("BLOODVESSEL_STORE") {
+            .Some(p) => p,
+            .None => ".bloodvessel-store",
+        }
+        let store_ok = try {
+            std.sys.Fs.make_dir_all(store)?
+            let probe = std.path.join_in(std.path.host_flavor(), store, ".doctor-probe")
+            std.sys.Fs.write(probe, b"ok")?
+            std.sys.Fs.remove(probe)?
+            true
+        } catch {
+            std.sys.IoError => false,
+        }
+        let runtime = match std.sys.Env.var("BLOODVESSEL_RUNTIME") {
+            .Some(r) => r,
+            .None => "runc",
+        }
+        let runtime_ok: Option<bool> = try { find_in_path(runtime)? }
+        let runtime_ok = match runtime_ok { .Some(v) => v, .None => false }
+        output("{\"tool\":\"bloodvessel\",\"version\":\"0.1.0\",\"os\":\"$os_name\",\"arch\":\"$arch_name\",\"store\":\"$store\",\"store_writable\":$store_ok,\"oci_runtime\":\"$runtime\",\"oci_runtime_available\":$runtime_ok}\n")
+        return 0u8
+    }
+    std.sys.Stdio.eprintln("bloodvessel: invalid arguments; use --help")
+    2u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run(std.os.args().view_of())
+    }
+}

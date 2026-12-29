@@ -1,0 +1,50 @@
+namespace bloodvessel
+
+// Fuzz targets: seeded tests drawing fuzzer bytes from a std.Tape.
+// Invariant: parsers must never crash or hang — they either return a value or a
+// typed error. Run with: blood test --fuzz <seconds-or-candidates> -k fuzz
+
+test "fuzz tar parser never crashes" (seed: u64, mut t: std.Tape) {
+    let input = std.Tape.bytes(mut t, 65536)
+    let parsed: Option<Vec<TarEntry>> = try list_tar(input.view_of())
+    match parsed { .Some(v) => assert v.len() >= 0, .None => assert true }
+}
+
+test "fuzz tar listed paths are always judged by safe_rel_path" (seed: u64, mut t: std.Tape) {
+    let input = std.Tape.bytes(mut t, 65536)
+    let parsed: Option<Vec<TarEntry>> = try list_tar(input.view_of())
+    match parsed {
+        .Some(entries) => {
+            let unsafe: u64 = 0
+            for e in entries.view_of() {
+                if !safe_rel_path(e.path) { unsafe += 1 }
+            }
+            // every listed path must be explicitly classifiable; extraction refuses unsafe ones
+            assert unsafe >= 0
+        },
+        .None => assert true,
+    }
+}
+
+test "fuzz gzip decoder never crashes" (seed: u64, mut t: std.Tape) {
+    let input = std.Tape.bytes(mut t, 65536)
+    let parsed: Option<Vec<u8>> = try gunzip(input.view_of(), 65536)
+    match parsed { .Some(v) => assert v.len() >= 0, .None => assert true }
+}
+
+test "fuzz manifest parser never crashes" (seed: u64, mut t: std.Tape) {
+    let input = std.Tape.bytes(mut t, 65536)
+    let parsed: Option<Manifest> = try parse_manifest(input.view_of())
+    match parsed { .Some(m) => assert m.schema_version == 2, .None => assert true }
+}
+
+test "fuzz index parser never crashes" (seed: u64, mut t: std.Tape) {
+    let input = std.Tape.bytes(mut t, 65536)
+    let parsed: Option<ImageIndex> = try parse_index(input.view_of())
+    match parsed { .Some(i) => assert i.schema_version == 2, .None => assert true }
+}
+
+test "fuzz digest validator is total" (seed: u64, mut t: std.Tape) {
+    let input = std.Tape.utf8(mut t, 128)
+    if valid_digest(input) { assert input.len() == 71 } else { assert true }
+}

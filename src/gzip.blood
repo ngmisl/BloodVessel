@@ -1,0 +1,85 @@
+namespace bloodvessel
+
+// Minimal gzip (RFC 1952) decoder built on Blood std's raw DEFLATE inflater.
+// Verifies the trailing CRC32 and ISIZE of every member. Single-member streams are the
+// common case for OCI layers; multi-member input is rejected explicitly rather than
+// silently mis-decoded.
+
+@derive(Show)
+pub struct GzipError {
+    msg: str,
+}
+
+fn u32_le(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+/// Decompresses a gzip member. `max_out` bounds the decompressed size (zip-bomb guard).
+pub fn gunzip(input: [u8], max_out: u64) -> Vec<u8> fails { GzipError, std.compress.deflate.Error } {
+    if input.len() < 18 { fail GzipError { msg: "gzip stream too short" } }
+    if input[0] != 0x1f || input[1] != 0x8b { fail GzipError { msg: "bad gzip magic" } }
+    if input[2] != 8 { fail GzipError { msg: "unsupported compression method" } }
+    let flg = input[3]
+    if flg & 0xE0 != 0 { fail GzipError { msg: "reserved gzip flags set" } }
+    let at: u64 = 10
+    if flg & 0x04 != 0 { // FEXTRA
+        if at + 2 > input.len() { fail GzipError { msg: "truncated gzip extra field" } }
+        at += 2 + u32_le(input, at).to_u64()
+    }
+    if flg & 0x08 != 0 { // FNAME
+        while at < input.len() && input[at] != 0 { at += 1 }
+        at += 1
+    }
+    if flg & 0x10 != 0 { // FCOMMENT
+        while at < input.len() && input[at] != 0 { at += 1 }
+        at += 1
+    }
+    if flg & 0x02 != 0 { at += 2 } // FHCRC
+    if at >= input.len() { fail GzipError { msg: "truncated gzip header" } }
+    let options = std.compress.deflate.Options.default()
+    let inflated = std.compress.deflate.inflate_consumed(input[at..], options, 32768)?
+    if inflated.bytes.len() > max_out { fail GzipError { msg: "decompressed data exceeds limit" } }
+    let end = at + inflated.consumed
+    if end + 8 > input.len() { fail GzipError { msg: "truncated gzip trailer" } }
+    if end + 8 != input.len() { fail GzipError { msg: "multi-member gzip not supported" } }
+    let want_crc = u32_le(input, end)
+    let want_size = u32_le(input, end + 4)
+    if std.hash.crc32(inflated.bytes.view_of()) != want_crc { fail GzipError { msg: "gzip CRC32 mismatch" } }
+    if inflated.bytes.len().to_u32() != want_size { fail GzipError { msg: "gzip ISIZE mismatch" } }
+    inflated.bytes
+}
+
+test "gzip round trip against a known member" {
+    // gzip of "hello world\n" (mtime=0), verified CRC32/ISIZE by construction
+    let b64 = "H4sIAAAAAAAC/8tIzcnJVyjPL8pJ4QIALTsIrwwAAAA="
+    let raw = std.enc.base64_decode_vec(b64, .Standard)?
+    let out = gunzip(raw.view_of(), 1024)?
+    assert out.view_of() == b"hello world\n"
+    // corruption is rejected by CRC32
+    let bad = std.enc.base64_decode_vec(b64, .Standard)?
+    let bad_mut = bad
+    bad_mut[20] = bad_mut[20] ^ 0xff
+    assert (try gunzip(bad_mut.view_of(), 1024)).ok() is .None
+}
+
+test "gzip fails closed on malformed input" {
+    let good = std.enc.base64_decode_vec("H4sIAAAAAAAC/8tIzcnJVyjPL8pJ4QIALTsIrwwAAAA=", .Standard)?
+    // bad magic
+    let m = good.clone()
+    m[0] = 0x00u8
+    assert (try gunzip(m.view_of(), 1024)).ok() is .None
+    // truncated header
+    assert (try gunzip(good[..5].to_vec().view_of(), 1024)).ok() is .None
+    // truncated trailer (CRC/ISIZE missing)
+    assert (try gunzip(good[..good.len() - 4].to_vec().view_of(), 1024)).ok() is .None
+    // reserved flag bits set
+    let f = good.clone()
+    f[3] = 0xe0u8
+    assert (try gunzip(f.view_of(), 1024)).ok() is .None
+    // decompressed output over the cap is rejected (zip-bomb guard)
+    assert (try gunzip(good.view_of(), 4)).ok() is .None
+    // trailing garbage after the member is rejected (multi-member / smuggling)
+    let t = good.clone()
+    t.push(0u8)
+    assert (try gunzip(t.view_of(), 1024)).ok() is .None
+}

@@ -1,0 +1,188 @@
+namespace bloodvessel
+
+// OCI runtime bundle assembly: loads an imported image record, verifies the layer chain
+// against the image config's diff_ids (uncompressed SHA-256), applies layers in order
+// into a rootfs (whiteouts included), and writes a spec-shaped OCI runtime config.json.
+// Actual container execution is delegated to an audited OCI runtime (runc/crun) — see run().
+
+@derive(Show)
+pub struct BundleError {
+    msg: str,
+}
+
+/// Reads and parses an image record written by import_layout.
+pub fn load_image_record(root: str, manifest_digest: str) -> ImageRecord needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, LayoutError } {
+    if !valid_digest(manifest_digest) { fail LayoutError { msg: "invalid manifest digest" } }
+    let p = image_record_path(root, manifest_digest)
+    if !std.sys.Fs.exists(p)? { fail LayoutError { msg: "image not present in store" } }
+    let bytes = std.sys.Fs.read(p)?
+    let c = std.json.Cursor.new(bytes.view_of())
+    let manifest_digest2 = c.field("manifest")?.as_str()?
+    let config_digest = c.field("config")?.as_str()?
+    let os = c.field("os")?.as_str()?
+    let architecture = c.field("architecture")?.as_str()?
+    let layers_cursor = c.field("layers")?
+    let layers: Vec<str> = []
+    let arr = layers_cursor
+    loop {
+        match arr.next_elem()? {
+            .Some(e) => layers.push(e.as_str()?),
+            .None => break,
+        }
+    }
+    if manifest_digest2 != manifest_digest { fail LayoutError { msg: "image record digest mismatch" } }
+    ImageRecord { manifest_digest: manifest_digest.clone(), config_digest, layers, os, architecture }
+}
+
+fn is_gzip(data: [u8]) -> bool {
+    data.len() >= 2 && data[0] == 0x1f && data[1] == 0x8b
+}
+
+/// Decompresses a layer blob if needed and returns the raw tar bytes.
+fn layer_tar_bytes(data: Vec<u8>) -> Vec<u8> fails { GzipError, std.compress.deflate.Error } {
+    if is_gzip(data.view_of()) { gunzip(data.view_of(), MAX_BLOB_BYTES)? } else { data }
+}
+
+/// Assembles the image rootfs into `dest`, applying layers in order.
+/// Verifies each layer's uncompressed digest against the image config's diff_ids.
+/// Returns the number of entries created.
+pub fn assemble_rootfs(root: str, rec: ImageRecord, dest: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, BlobError, OciError, GzipError, TarError, LayoutError, std.compress.deflate.Error, std.json.Bad, BundleError2 } {
+    let config_bytes = std.sys.Fs.read(match checked_blob_path(root, rec.config_digest) { .Some(p) => p, .None => fail LayoutError { msg: "invalid config digest" } })?
+    let cfg = parse_image_config(config_bytes.view_of())?
+    if cfg.diff_ids.len() != rec.layers.len() {
+        fail BundleError2 { msg: "layer count does not match diff_ids count" }
+    }
+    let created: u64 = 0
+    let i = 0
+    while i < rec.layers.len() {
+        let layer_digest = rec.layers[i].clone()
+        let p = match checked_blob_path(root, layer_digest) { .Some(p) => p, .None => fail LayoutError { msg: "invalid layer digest" } }
+        if !std.sys.Fs.exists(p)? { fail LayoutError { msg: "layer blob missing from store" } }
+        let _ = verify_stored(root, layer_digest)?
+        let data = std.sys.Fs.read(p)?
+        let tar_bytes = layer_tar_bytes(data)?
+        // diff_id verification: uncompressed digest must match config's diff_ids
+        let h = std.crypto.Sha256.new()
+        h.update(tar_bytes.view_of())
+        let got = "sha256:${std.enc.hex_32(h.finish())}"
+        if got != cfg.diff_ids[i] { fail BundleError2 { msg: "layer diff_id mismatch — image chain is corrupt" } }
+        let (c, _) = extract_tar(tar_bytes.view_of(), dest, MAX_BLOB_BYTES)?
+        created += c
+        i += 1
+    }
+    created
+}
+
+// BundleError alias kept distinct for chain-integrity failures
+@derive(Show)
+pub struct BundleError2 {
+    msg: str,
+}
+
+fn json_escape_into(mut s: str, v: str) {
+    for b in std.bytes.of_str(v).view_of() {
+        if b == 34u8 { std.text.push(mut s, "\\\"") }
+        else if b == 92u8 { std.text.push(mut s, "\\\\") }
+        else if b == 10u8 { std.text.push(mut s, "\\n") }
+        else if b < 32u8 { std.text.push(mut s, "\\u00") ; std.text.push_byte(mut s, std.enc.hex_digit_lower((b.to_u64() >> 4) & 15u64) & 127u8); std.text.push_byte(mut s, std.enc.hex_digit_lower(b.to_u64() & 15u64) & 127u8) }
+        else { std.text.push_byte(mut s, b & 127u8) }
+    }
+}
+
+fn push_str_array(mut s: str, key: str, vals: [str], first: bool) {
+    if !first { std.text.push(mut s, ",") }
+    std.text.push(mut s, "\"$key\":[")
+    let i = 0
+    while i < vals.len() {
+        if i > 0 { std.text.push(mut s, ",") }
+        std.text.push(mut s, "\"")
+        json_escape_into(mut s, vals[i])
+        std.text.push(mut s, "\"")
+        i += 1
+    }
+    std.text.push(mut s, "]")
+}
+
+/// Writes an OCI runtime-spec config.json for the assembled bundle.
+pub fn write_runtime_config(bundle_dir: str, args: [str], env: [str], cwd: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let s = std.text.with_capacity(2048)
+    std.text.push(mut s, "{\"ociVersion\":\"1.0.0\",\"process\":{\"terminal\":false,\"args\":[")
+    let i = 0
+    while i < args.len() {
+        if i > 0 { std.text.push(mut s, ",") }
+        std.text.push(mut s, "\"")
+        json_escape_into(mut s, args[i])
+        std.text.push(mut s, "\"")
+        i += 1
+    }
+    std.text.push(mut s, "],\"cwd\":\"")
+    json_escape_into(mut s, cwd)
+    std.text.push(mut s, "\",\"env\":[")
+    let j = 0
+    while j < env.len() {
+        if j > 0 { std.text.push(mut s, ",") }
+        std.text.push(mut s, "\"")
+        json_escape_into(mut s, env[j])
+        std.text.push(mut s, "\"")
+        j += 1
+    }
+    std.text.push(mut s, "]},\"root\":{\"path\":\"rootfs\",\"readonly\":true},\"hostname\":\"bloodvessel\",\"mounts\":[{\"destination\":\"/proc\",\"type\":\"proc\",\"source\":\"proc\"},{\"destination\":\"/sys\",\"type\":\"sysfs\",\"source\":\"sysfs\",\"options\":[\"ro\",\"nosuid\",\"noexec\",\"nodev\"]},{\"destination\":\"/dev\",\"type\":\"tmpfs\",\"source\":\"tmpfs\",\"options\":[\"nosuid\"]},{\"destination\":\"/dev/pts\",\"type\":\"devpts\",\"source\":\"devpts\",\"options\":[\"nosuid\",\"noexec\"]},{\"destination\":\"/dev/shm\",\"type\":\"tmpfs\",\"source\":\"shm\",\"options\":[\"nosuid\",\"noexec\",\"nodev\"]}],\"linux\":{\"namespaces\":[{\"type\":\"pid\"},{\"type\":\"mount\"},{\"type\":\"uts\"},{\"type\":\"ipc\"},{\"type\":\"network\"}]}}")
+    std.sys.Fs.write_atomic(std.path.join_in(std.path.host_flavor(), bundle_dir, "config.json"), std.bytes.of_str(s).view_of())?
+    s
+}
+
+/// Full bundle: assemble rootfs + write config.json. Returns entries created.
+pub fn make_bundle(root: str, rec: ImageRecord, bundle_dir: str, args: [str]) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, BlobError, OciError, GzipError, TarError, LayoutError, std.compress.deflate.Error, std.json.Bad, BundleError2 } {
+    let rootfs = std.path.join_in(std.path.host_flavor(), bundle_dir, "rootfs")
+    let created = assemble_rootfs(root, rec, rootfs)?
+    let config_bytes = std.sys.Fs.read(match checked_blob_path(root, rec.config_digest) { .Some(p) => p, .None => fail LayoutError { msg: "invalid config digest" } })?
+    let cfg = parse_image_config(config_bytes.view_of())?
+    let final_args = if args.len() > 0 { args.to_vec() } else { effective_command(cfg) }
+    if final_args.len() == 0 { fail BundleError2 { msg: "image defines no entrypoint/cmd and none was given" } }
+    let env = cfg.env
+    let cwd = if cfg.working_dir.len() > 0 { cfg.working_dir } else { "/" }
+    let _ = write_runtime_config(bundle_dir, final_args.view_of(), env.view_of(), cwd)?
+    created
+}
+
+test "assemble a two-layer rootfs with whiteout and verify diff_ids" {
+    provide { std.sys.MemFs } {
+        // lower layer: d/a.txt, d/b.txt ; upper layer: whiteout d/.wh.b.txt + c.txt
+        let lower = concat_tar(make_tar_file("d/a.txt", b"a"), make_tar_file("d/b.txt", b"b"))
+        let upper = concat_tar(make_tar_file("d/.wh.b.txt", b""), make_tar_file("c.txt", b"c"))
+        let lower_info = hash_blob_write("/l0", lower.view_of())?
+        let upper_info = hash_blob_write("/l1", upper.view_of())?
+        // config with diff_ids = uncompressed layer digests
+        let cfg_body = "{\"architecture\":\"amd64\",\"os\":\"linux\",\"config\":{\"Env\":[\"A=1\"],\"Cmd\":[\"/bin/sh\"],\"WorkingDir\":\"/w\"},\"rootfs\":{\"type\":\"layers\",\"diffIds\":[\"${lower_info.digest}\",\"${upper_info.digest}\"]}}"
+        let cfg_info = hash_blob_write("/cfg", std.bytes.of_str(cfg_body).view_of())?
+        // manifest referencing the layers
+        let man = "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"config\":{\"mediaType\":\"application/vnd.oci.image.config.v1+json\",\"digest\":\"${cfg_info.digest}\",\"size\":${cfg_info.size}},\"layers\":[{\"mediaType\":\"application/vnd.oci.image.layer.v1.tar\",\"digest\":\"${lower_info.digest}\",\"size\":${lower_info.size}},{\"mediaType\":\"application/vnd.oci.image.layer.v1.tar\",\"digest\":\"${upper_info.digest}\",\"size\":${upper_info.size}}]}"
+        let man_info = hash_blob_write("/man", std.bytes.of_str(man).view_of())?
+        // store: blobs + image record
+        std.sys.Fs.make_dir_all("/store/blobs/sha256")?
+        std.sys.Fs.make_dir_all("/store/images")?
+        std.sys.Fs.rename("/l0", "/store/blobs/sha256/${lower_info.digest[7..]}")?
+        std.sys.Fs.rename("/l1", "/store/blobs/sha256/${upper_info.digest[7..]}")?
+        std.sys.Fs.rename("/cfg", "/store/blobs/sha256/${cfg_info.digest[7..]}")?
+        std.sys.Fs.rename("/man", "/store/blobs/sha256/${man_info.digest[7..]}")?
+        std.sys.Fs.write("/store/images/${man_info.digest[7..]}", std.bytes.of_str("{\"manifest\":\"${man_info.digest}\",\"config\":\"${cfg_info.digest}\",\"os\":\"linux\",\"architecture\":\"amd64\",\"layers\":[\"${lower_info.digest}\",\"${upper_info.digest}\"]}").view_of().to_vec())?
+        let rec = load_image_record("/store", man_info.digest)?
+        assert rec.layers.len() == 2
+        let no_args: Vec<str> = []
+        let created = make_bundle("/store", rec, "/bundle", no_args.view_of())?
+        assert created == 3 // a.txt, b.txt, c.txt (whiteout applies after)
+        assert std.sys.Fs.read_text("/bundle/rootfs/d/a.txt")? == "a"
+        assert !std.sys.Fs.exists("/bundle/rootfs/d/b.txt")?
+        assert std.sys.Fs.read_text("/bundle/rootfs/c.txt")? == "c"
+        let cfg_json = std.sys.Fs.read_text("/bundle/config.json")?
+        assert std.text.contains(cfg_json, "\"/bin/sh\"")
+        assert std.text.contains(cfg_json, "\"A=1\"")
+        assert std.text.contains(cfg_json, "\"cwd\":\"/w\"")
+        // corrupt chain: wrong diff_id must fail
+        let bad_cfg = "{\"architecture\":\"amd64\",\"os\":\"linux\",\"config\":{},\"rootfs\":{\"type\":\"layers\",\"diffIds\":[\"sha256:9999999999999999999999999999999999999999999999999999999999999999\",\"${upper_info.digest}\"]}}"
+        let bad_cfg_info = hash_blob_write("/cfgbad", std.bytes.of_str(bad_cfg).view_of())?
+        std.sys.Fs.rename("/cfgbad", "/store/blobs/sha256/${bad_cfg_info.digest[7..]}")?
+        let rec2 = ImageRecord { manifest_digest: man_info.digest, config_digest: bad_cfg_info.digest, layers: rec.layers, os: "linux", architecture: "amd64" }
+        assert (try make_bundle("/store", rec2, "/bundle2", no_args.view_of())).ok() is .None
+    }
+}

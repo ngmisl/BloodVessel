@@ -1,0 +1,90 @@
+namespace bloodvessel
+
+// OCI image config blob (application/vnd.oci.image.config.v1+json) parsing:
+// architecture/os, runtime config (env/entrypoint/cmd/workingDir) and the rootfs
+// diff_ids chain used to verify layer integrity in uncompressed form.
+
+pub struct ImageConfig {
+    architecture: str,
+    os: str,
+    env: Vec<str>,
+    entrypoint: Vec<str>,
+    cmd: Vec<str>,
+    working_dir: str,
+    diff_ids: Vec<str>,
+}
+
+fn read_str_array(c: std.json.Cursor, key: str) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    match c.get_field(key)? {
+        .Some(a) => {
+            if a.kind()? != .Array { fail std.json.Bad { at: a.offset(), expected: "array", found: .Other } }
+            let arr = a
+            loop {
+                match arr.next_elem()? {
+                    .Some(e) => out.push(e.as_str()?),
+                    .None => break,
+                }
+            }
+        },
+        .None => {},
+    }
+    out
+}
+
+pub fn parse_image_config(bytes: [u8]) -> ImageConfig fails { std.json.Bad, OciError } {
+    let c = std.json.Cursor.new(bytes)
+    if c.kind()? != .Object { fail OciError { msg: "image config must be an object" } }
+    let architecture = c.field("architecture")?.as_str()?
+    let os = c.field("os")?.as_str()?
+    let config_cursor = match c.get_field("config")? {
+        .Some(cc) => cc,
+        .None => fail OciError { msg: "image config missing 'config' object" },
+    }
+    let env = read_str_array(config_cursor, "Env")?
+    let entrypoint = read_str_array(config_cursor, "Entrypoint")?
+    let cmd = read_str_array(config_cursor, "Cmd")?
+    let working_dir = match config_cursor.get_field("WorkingDir")? {
+        .Some(w) => w.as_str()?,
+        .None => "/",
+    }
+    let rootfs = c.field("rootfs")?
+    let diff_cursor = rootfs.field("diffIds")?
+    if diff_cursor.kind()? != .Array { fail OciError { msg: "rootfs.diffIds must be an array" } }
+    let diff_ids: Vec<str> = []
+    let diffs = diff_cursor
+    loop {
+        match diffs.next_elem()? {
+            .Some(e) => {
+                let d = e.as_str()?
+                if !valid_digest(d) { fail OciError { msg: "diffId is not a canonical sha256 digest" } }
+                diff_ids.push(d)
+            },
+            .None => break,
+        }
+    }
+    ImageConfig { architecture, os, env, entrypoint, cmd, working_dir, diff_ids }
+}
+
+/// Entrypoint + Cmd per the OCI image spec; empty if the image defines neither.
+pub fn effective_command(cfg: ImageConfig) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in cfg.entrypoint.view_of() { out.push(a.clone()) }
+    for a in cfg.cmd.view_of() { out.push(a.clone()) }
+    out
+}
+
+test "parse a realistic image config" {
+    let body = "{\"architecture\":\"arm64\",\"os\":\"linux\",\"config\":{\"Env\":[\"PATH=/usr/bin\",\"LANG=C\"],\"Entrypoint\":[\"/entry\"],\"Cmd\":[\"serve\",\"--port\",\"8080\"],\"WorkingDir\":\"/app\"},\"rootfs\":{\"type\":\"layers\",\"diffIds\":[\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"sha256:2222222222222222222222222222222222222222222222222222222222222222\"]}}"
+    let cfg = parse_image_config(std.bytes.of_str(body).view_of().to_vec().view_of())?
+    assert cfg.architecture == "arm64" && cfg.os == "linux"
+    assert cfg.env.len() == 2
+    assert cfg.working_dir == "/app"
+    assert cfg.diff_ids.len() == 2
+    let cmd = effective_command(cfg)
+    assert cmd.len() == 4 && cmd[0] == "/entry" && cmd[3] == "8080"
+    // defaults and rejects
+    let minimal = parse_image_config(std.bytes.of_str("{\"architecture\":\"amd64\",\"os\":\"linux\",\"config\":{},\"rootfs\":{\"type\":\"layers\",\"diffIds\":[]}}").view_of().to_vec().view_of())?
+    assert minimal.working_dir == "/" && effective_command(minimal).len() == 0
+    assert (try parse_image_config(std.bytes.of_str("{\"architecture\":\"amd64\",\"os\":\"linux\",\"rootfs\":{\"diffIds\":[]}}").view_of().to_vec().view_of())).ok() is .None
+}

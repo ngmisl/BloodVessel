@@ -1,0 +1,365 @@
+namespace bloodvessel
+
+// ustar/GNU tar reader with OCI layer semantics: path traversal rejection, GNU longname
+// ('L') and pax ('x') path records, and whiteout (.wh.) handling. Extraction is bounded
+// per entry and writes only inside the destination directory.
+
+pub const TAR_BLOCK: u64 = 512
+pub const WHITEOUT_PREFIX: str = ".wh."
+pub const WHITEOUT_OPAQUE: str = ".wh..wh..opq"
+pub const MAX_TAR_ENTRIES: u64 = 1000000
+pub const MAX_TAR_NAME: u64 = 4096
+
+@derive(Show)
+pub struct TarError {
+    msg: str,
+}
+
+@derive(Show)
+pub struct TarEntry {
+    path: str,
+    kind: u8, // tar typeflag
+    size: u64,
+    data_at: u64, // offset of entry data inside the tar stream
+    data_len: u64,
+}
+
+fn cstr(b: [u8], at: u64, max: u64) -> str {
+    let stop = if at + max > b.len() { b.len() } else { at + max }
+    let e = at
+    while e < stop && b[e] != 0 { e += 1 }
+    std.bytes.to_str(b[at..e]) ?? ""
+}
+
+fn octal(b: [u8], at: u64, len: u64) -> u64 fails { TarError } {
+    let stop = if at + len > b.len() { b.len() } else { at + len }
+    let e = at
+    while e < stop && b[e] != 0 { e += 1 }
+    // trim leading and trailing spaces (GNU tar space-pads numeric fields)
+    let s0 = at
+    while s0 < e && b[s0] == 32u8 { s0 += 1 }
+    let s1 = e
+    while s1 > s0 && b[s1 - 1] == 32u8 { s1 -= 1 }
+    if s1 == s0 { return 0 }
+    let parsed: Option<u64> = try std.num.parse_u64_radix(std.bytes.to_str(b[s0..s1]) ?? "", 8)
+    match parsed {
+        .Some(v) => v,
+        .None => fail TarError { msg: "invalid octal field in tar header" },
+    }
+}
+
+/// Returns true if `path` is safe to create under a destination root:
+/// relative, no ".." components, no absolute prefix, no Windows drive prefix.
+pub fn safe_rel_path(path: str) -> bool {
+    if path.len() == 0 || path.len() > MAX_TAR_NAME { return false }
+    if path.byte(0) == 47u8 { return false } // '/'
+    if std.text.contains(path, "\\") { return false } // backslash: separator/escape on Windows
+    if path.len() >= 2 && path.byte(1) == 58u8 { return false } // ':' (drive or ADS)
+    let parts = std.text.split(path, "/")
+    for p in parts {
+        if p == ".." { return false }
+    }
+    true
+}
+
+/// Verifies the ustar header checksum (chksum field read as if it were spaces).
+fn header_checksum_ok(h: [u8]) -> bool {
+    let parsed: Option<u64> = try std.num.parse_u64_radix(cstr(h, 148, 8), 8)
+    match parsed {
+        .Some(v) => {
+            let sum: u64 = 0
+            for i in 0..TAR_BLOCK {
+                if i >= 148 && i < 156 { sum += 32u64 } else { sum += h[i].to_u64() }
+            }
+            sum == v
+        },
+        .None => false,
+    }
+}
+
+/// Walks an uncompressed tar stream, returning entries with their data ranges.
+pub fn list_tar(tar: [u8]) -> Vec<TarEntry> fails { TarError } {
+    let entries: Vec<TarEntry> = []
+    let at: u64 = 0
+    let longname = ""
+    let pax_path = ""
+    while at + TAR_BLOCK <= tar.len() {
+        let h = tar[at..at + TAR_BLOCK]
+        let all_zero = for i in 0..TAR_BLOCK { if h[i] != 0 { break false } } else { true }
+        if all_zero { break }
+        if !header_checksum_ok(h) { fail TarError { msg: "tar header checksum mismatch" } }
+        if entries.len() >= MAX_TAR_ENTRIES { fail TarError { msg: "too many tar entries" } }
+        let name = cstr(h, 0, 100)
+        let size = octal(h, 124, 12)?
+        let kind = h[156]
+        let prefix = cstr(h, 345, 155)
+        let data_at = at + TAR_BLOCK
+        let data_end = data_at + size
+        if data_end > tar.len() { fail TarError { msg: "truncated tar entry data" } }
+        let blocks = (size + TAR_BLOCK - 1) / TAR_BLOCK
+        match kind {
+            76u8 => { // 'L' GNU longname
+                longname = cstr(tar[data_at..data_end], 0, size)
+            },
+            120u8 => { // 'x' pax extended header: scan records for "path="
+                let rec = tar[data_at..data_end]
+                let i: u64 = 0
+                while i < rec.len() {
+                    let sp = i
+                    while sp < rec.len() && rec[sp] != 32u8 { sp += 1 }
+                    if sp >= rec.len() { break }
+                    let len: Option<u64> = try std.num.parse_u64(std.bytes.to_str(rec[i..sp]) ?? "0")
+                    let len = match len { .Some(v) => v, .None => break }
+                    if len == 0 || i + len > rec.len() { break }
+                    let rel = sp - i
+                    if len > rel + 5 && std.bytes.starts_with(rec[i + rel..i + len], b"path=") {
+                        pax_path = cstr(rec, i + rel + 5, len - rel - 5)
+                    }
+                    i += len
+                }
+            },
+            _ => {
+                let path = if longname.len() > 0 {
+                    let p = longname
+                    longname = ""
+                    p
+                } else if pax_path.len() > 0 {
+                    let p = pax_path
+                    pax_path = ""
+                    p
+                } else if prefix.len() > 0 {
+                    std.text.concat(prefix, std.text.concat("/", name))
+                } else {
+                    name
+                }
+                entries.push(TarEntry { path, kind, size, data_at, data_len: size })
+            },
+        }
+        at = data_at + blocks * TAR_BLOCK
+    }
+    entries
+}
+
+fn base_name(path: str) -> str {
+    match std.path.file_name_view_in(std.path.host_flavor(), path) {
+        .Some(v) => v.to_owned(),
+        .None => path,
+    }
+}
+
+/// Extracts an uncompressed tar layer into `dest`, applying OCI whiteouts.
+/// Returns (entries_created, whiteouts_applied).
+pub fn extract_tar(tar: [u8], dest: str, max_entry: u64) -> (u64, u64) needs { std.sys.Fs } fails { std.sys.IoError, TarError } {
+    let entries = list_tar(tar)?
+    std.sys.Fs.make_dir_all(dest)?
+    let created: u64 = 0
+    let whiteouts: u64 = 0
+    for e in entries.view_of() {
+        if !safe_rel_path(e.path) { fail TarError { msg: "unsafe path in layer: ${e.path}" } }
+        let base = base_name(e.path)
+        if base.starts_with(WHITEOUT_PREFIX) {
+            // whiteout: remove the corresponding entry from lower layers
+            let dir = match std.path.parent_view_in(std.path.host_flavor(), e.path) {
+                .Some(p) => p.to_owned(),
+                .None => "",
+            }
+            if base == WHITEOUT_OPAQUE {
+                if dir.len() > 0 {
+                    let target = std.path.join_in(std.path.host_flavor(), dest, dir)
+                    if std.sys.Fs.exists(target)? {
+                        let listing = std.sys.Fs.list(target)?
+                        for item in listing { std.sys.Fs.remove(std.path.join_in(std.path.host_flavor(), target, item.name))? }
+                    }
+                }
+            } else {
+                let victim = std.path.join_in(std.path.host_flavor(), dest, dir)
+                let victim = if dir.len() > 0 { std.path.join_in(std.path.host_flavor(), victim, base[WHITEOUT_PREFIX.len()..].clone()) } else { base[WHITEOUT_PREFIX.len()..].clone() }
+                let victim = std.path.join_in(std.path.host_flavor(), dest, victim)
+                if std.sys.Fs.exists(victim)? { std.sys.Fs.remove(victim)? }
+            }
+            whiteouts += 1
+            continue
+        }
+        if e.size > max_entry { fail TarError { msg: "tar entry exceeds size limit" } }
+        let target = std.path.join_in(std.path.host_flavor(), dest, e.path)
+        match e.kind {
+            53u8 => { // '5' directory
+                std.sys.Fs.make_dir_all(target)?
+                created += 1
+            },
+            0u8 | 48u8 => { // regular file
+                match std.path.parent_view_in(std.path.host_flavor(), target) {
+                    .Some(parent) => std.sys.Fs.make_dir_all(parent.to_owned())?,
+                    .None => {},
+                }
+                let fd = std.sys.Fs.open(target, .ReadWriteCreateTrunc)?
+                defer { let _ = std.sys.Fs.close(move fd) ?? () }
+                std.sys.Fs.write_all(fd, tar[e.data_at..e.data_at + e.data_len])?
+                // apply permission bits from the tar mode field (masked to rwx bits)
+                let mode = octal(tar[e.data_at - TAR_BLOCK..e.data_at], 136, 8)? & 511u64
+                match try std.sys.set_file_mode(fd, mode.to_u32()) { .Ok(_) => {}, .Err(_) => {} }
+                created += 1
+            },
+            50u8 => { // '2' symlink: create as regular file with target as content is unsafe; reject
+                fail TarError { msg: "symlink entries not supported yet" }
+            },
+            _ => {}, // ignore other types (devices, fifos) — do not create them
+        }
+    }
+    (created, whiteouts)
+}
+
+priv fn octal_str(v: u64, width: u64) -> str {
+    let digits: Vec<u8> = []
+    let x = v
+    if x == 0 { digits.push(48u8) } else {
+        while x > 0 { digits.push((48u8 + (x % 8).to_u8()) & 127u8); x /= 8 }
+    }
+    let s = std.text.with_capacity(width + 1)
+    let i = digits.len()
+    while s.len() + i < width { std.text.push_byte(mut s, 48u8) }
+    let j = i
+    let k = j
+    while k > 0 {
+        let m = k - 1
+        std.text.push_byte(mut s, digits[m] & 127u8)
+        k = m
+    }
+    s
+}
+
+/// Recomputes and writes the ustar checksum of the first header block (test helper).
+priv fn fix_checksum(mut block: Vec<u8>) {
+    let sum: u64 = 0
+    for i in 0..TAR_BLOCK {
+        if i >= 148 && i < 156 { sum += 32u64 } else { sum += block[i].to_u64() }
+    }
+    let cb = std.bytes.of_str(octal_str(sum, 6))
+    for i in 0..cb.len() { block[148 + i] = cb[i] }
+    block[154] = 0u8
+    block[155] = 32u8
+}
+
+/// Builds a minimal ustar stream in memory (used by tests).
+priv fn make_tar_file(name: str, content: [u8]) -> Vec<u8> {
+    make_tar_entry(name, 48u8, content)
+}
+
+priv fn make_tar_entry(name: str, kind: u8, content: [u8]) -> Vec<u8> {
+    let data_blocks = (content.len() + TAR_BLOCK - 1) / TAR_BLOCK
+    let out = std.Vec.zeroed_u8(TAR_BLOCK + data_blocks * TAR_BLOCK + TAR_BLOCK * 2)
+    let nb = std.bytes.of_str(name)
+    for i in 0..nb.len() { out[i] = nb[i] }
+    let sob = std.bytes.of_str(octal_str(content.len(), 11))
+    for i in 0..sob.len() { out[124 + i] = sob[i] }
+    out[135] = 0u8
+    for i in 0..8 { out[136 + i] = 48u8 } // mode "0000000"
+    out[156] = kind
+    let magic = b"ustar\0"
+    for i in 0..6 { out[257 + i] = magic[i] }
+    out[263] = 48u8 // version "00"
+    out[264] = 48u8
+    fix_checksum(mut out)
+    for i in 0..content.len() { out[TAR_BLOCK + i] = content[i] }
+    out
+}
+
+test "tar list and extract a constructed archive" {
+    provide { std.sys.MemFs } {
+        let tar = make_tar_file("a.txt", b"hi")
+        let entries = list_tar(tar.view_of())?
+        assert entries.len() == 1
+        assert entries[0].path == "a.txt"
+        assert entries[0].size == 2
+        let (created, wh) = extract_tar(tar.view_of(), "/dest", 1024)?
+        assert created == 1 && wh == 0
+        assert std.sys.Fs.read_text("/dest/a.txt")? == "hi"
+    }
+}
+
+test "tar rejects path traversal" {
+    assert !safe_rel_path("../evil")
+    assert !safe_rel_path("/etc/passwd")
+    assert !safe_rel_path("a/../../b")
+    assert !safe_rel_path("C:/evil")
+    assert !safe_rel_path("")
+    assert safe_rel_path("a/b/c.txt")
+    provide { std.sys.MemFs } {
+        let tar = make_tar_file("../evil.txt", b"x")
+        assert (try extract_tar(tar.view_of(), "/dest", 1024)).ok() is .None
+    }
+}
+
+test "tar fails closed on oversized declared entry and base-256 size" {
+    // declared size far beyond the actual stream: must fail, not truncate silently
+    let tar = make_tar_file("big.txt", b"tiny")
+    let tampered = tar
+    // size field at offset 124: write 11 octal digits for a huge value
+    let huge = std.bytes.of_str(octal_str(999999999, 11))
+    for i in 0..huge.len() { tampered[124 + i] = huge[i] }
+    fix_checksum(mut tampered)
+    assert (try list_tar(tampered.view_of())).ok() is .None
+    // base-256 (GNU binary) size encoding: high bit set -> unsupported, must fail closed
+    let tar2 = make_tar_file("b.txt", b"x")
+    let t2 = tar2
+    t2[124] = 0x80u8
+    fix_checksum(mut t2)
+    assert (try list_tar(t2.view_of())).ok() is .None
+}
+
+test "tar whiteouts remove lower-layer entries" {
+    provide { std.sys.MemFs } {
+        // lower layer: dir with two files
+        let lower = make_tar_file("d/a.txt", b"a")
+        let lower2 = make_tar_file("d/b.txt", b"b")
+        // combine: build a tar with d/, d/a.txt, d/b.txt manually via repeated headers
+        let both = concat_tar(lower, lower2)
+        let (c1, _) = extract_tar(both.view_of(), "/dest", 1024)?
+        assert c1 == 2
+        assert std.sys.Fs.read_text("/dest/d/a.txt")? == "a"
+        assert std.sys.Fs.read_text("/dest/d/b.txt")? == "b"
+        // upper layer: whiteout for d/b.txt
+        let wh = make_tar_file("d/.wh.b.txt", b"")
+        let (_, w) = extract_tar(wh.view_of(), "/dest", 1024)?
+        assert w == 1
+        assert !std.sys.Fs.exists("/dest/d/b.txt")?
+        assert std.sys.Fs.exists("/dest/d/a.txt")?
+        // opaque whiteout clears the directory
+        let opq = make_tar_file("d/.wh..wh..opq", b"")
+        let (_, w2) = extract_tar(opq.view_of(), "/dest", 1024)?
+        assert w2 == 1
+        assert !std.sys.Fs.exists("/dest/d/a.txt")?
+    }
+}
+
+test "tar rejects corrupted header checksum and backslash paths" {
+    let tar = make_tar_file("a.txt", b"hi")
+    let bad = tar.clone()
+    bad[0] = 98u8 // flip a name byte without fixing the checksum
+    assert (try list_tar(bad.view_of())).ok() is .None
+    assert !safe_rel_path("a\\..\\evil")
+    assert !safe_rel_path("a\\b")
+    provide { std.sys.MemFs } {
+        let bs = make_tar_file("a\\evil.txt", b"x")
+        assert (try extract_tar(bs.view_of(), "/dest", 1024)).ok() is .None
+    }
+}
+
+test "tar refuses symlinks and ignores special entries" {
+    provide { std.sys.MemFs } {
+        let sym = make_tar_entry("link", 50u8, b"/etc/passwd") // '2' symlink
+        assert (try extract_tar(sym.view_of(), "/dest", 1024)).ok() is .None
+        let fifo = make_tar_entry("pipe", 54u8, b"") // '6' fifo
+        let (c, _) = extract_tar(fifo.view_of(), "/dest2", 1024)?
+        assert c == 0
+        assert !std.sys.Fs.exists("/dest2/pipe")?
+    }
+}
+
+priv fn concat_tar(a: Vec<u8>, b: Vec<u8>) -> Vec<u8> {
+    // strip the two zero blocks terminator from a, then append b
+    let out = std.Vec.zeroed_u8(a.len() - TAR_BLOCK * 2 + b.len())
+    for i in 0..a.len() - TAR_BLOCK * 2 { out[i] = a[i] }
+    for i in 0..b.len() { out[a.len() - TAR_BLOCK * 2 + i] = b[i] }
+    out
+}

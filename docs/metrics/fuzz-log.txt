@@ -1,0 +1,70 @@
+# BloodVessel parser fuzz log
+# command: blood test -k fuzz --fuzz 90
+# date: 2026-12-29T08:49:21Z
+# compiler: blood 0.0.25 (store vintage #e480e909)
+  pass cases=90 corpus=1 edges=44 milestones=0
+bloodvessel.fuzz gzip decoder never crashes (depth 0, Direct) vm
+  pass cases=90 corpus=1 edges=22 milestones=0
+bloodvessel.fuzz index parser never crashes (depth 0, Direct) vm
+  pass cases=90 corpus=2 edges=106 milestones=0
+bloodvessel.fuzz manifest parser never crashes (depth 0, Direct) vm
+  pass cases=90 corpus=2 edges=106 milestones=0
+bloodvessel.fuzz tar extract never escapes dest on unsafe paths (depth 0, Direct) vm
+  pass cases=90 corpus=4 edges=223 milestones=0
+bloodvessel.fuzz tar parser never crashes (depth 0, Direct) vm
+  pass cases=90 corpus=4 edges=163 milestones=0
+ok listed=0 picked=6 executed=6 passed=6 failed=0 skipped=0 refused=0
+
+# sanitizer runs (fuzz tape tests are VM-only and skipped here)
+# date: 2026-12-29T08:52:20Z
+## blood test --asan
+listed=0 picked=23 executed=17 passed=17 failed=0 skipped=0 refused=6
+## blood test --ubsan
+listed=0 picked=23 executed=17 passed=17 failed=0 skipped=0 refused=6
+## blood test --guard
+listed=0 picked=23 executed=17 passed=17 failed=0 skipped=0 refused=6
+## differential: bash ci/differential.sh ./bloodvessel 25
+PASS: 25 random-file digest/store/verify rounds match system sha256; system-tar extraction matches byte-for-byte (diff -r)
+
+# hardening refresh: 2026-12-29T08:58:13Z — blood 0.0.25, after checksum/caps/digest-validation hardening
+## blood test
+ok listed=0 picked=24 executed=11 passed=24 failed=0 skipped=0 refused=0 cached=13
+## blood lint
+ok: 0 lint findings
+## blood test -k fuzz --fuzz 90
+ok listed=0 picked=6 executed=6 passed=6 failed=0 skipped=0 refused=0
+## sanitizers
+listed=0 picked=24 executed=18 passed=18 failed=0 skipped=0 refused=6
+listed=0 picked=24 executed=18 passed=18 failed=0 skipped=0 refused=6
+## smoke + differential
+PASS: native CLI, standard vectors, multi-chunk digest, malformed input, file-type and mismatch rejection, blob store round trip, OCI manifest and index parsing, doctor JSON report, OCI layout import + layer extraction end to end
+PASS: 10 random-file digest/store/verify rounds match system sha256; system-tar extraction matches byte-for-byte (diff -r)
+
+# execution-path refresh: 2026-12-29T09:52:10Z — bundle/run (OCI runtime bundle + diff_id chain verification) added
+## blood lint
+ok: 0 lint findings
+## blood test
+ok listed=0 picked=26 executed=12 passed=26 failed=0 skipped=0 refused=0 cached=14
+## fuzz --fuzz 90
+ok listed=0 picked=6 executed=6 passed=6 failed=0 skipped=0 refused=0
+## asan/ubsan
+listed=0 picked=26 executed=20 passed=20 failed=0 skipped=0 refused=6
+listed=0 picked=26 executed=20 passed=20 failed=0 skipped=0 refused=6
+## smoke + differential
+PASS: native CLI, standard vectors, multi-chunk digest, malformed input, file-type and mismatch rejection, blob store round trip, OCI manifest and index parsing, doctor JSON report, OCI layout import + layer extraction end to end, OCI bundle assembly + config.json validation, run failure mode is honest
+PASS: 10 random-file digest/store/verify rounds match system sha256; system-tar extraction matches byte-for-byte (diff -r)
+
+# lifecycle refresh: 2026-12-29T10:06:27Z — containers state (ps/stop/rm/logs/inspect/rmi) + doctor runtime detection
+## lint
+ok: 0 lint findings
+## test
+ok listed=0 picked=27 executed=13 passed=27 failed=0 skipped=0 refused=0 cached=14
+## fuzz --fuzz 90
+ok listed=0 picked=6 executed=6 passed=6 failed=0 skipped=0 refused=0
+## asan/ubsan/guard
+listed=0 picked=27 executed=21 passed=21 failed=0 skipped=0 refused=6
+listed=0 picked=27 executed=21 passed=21 failed=0 skipped=0 refused=6
+listed=0 picked=27 executed=21 passed=21 failed=0 skipped=0 refused=6
+## smoke + differential
+PASS: native CLI, standard vectors, multi-chunk digest, malformed input, file-type and mismatch rejection, blob store round trip, OCI manifest and index parsing, doctor JSON report, OCI layout import + layer extraction end to end, OCI bundle assembly + config.json validation, run failure mode is honest, inspect/ps/rmi lifecycle
+PASS: 10 random-file digest/store/verify rounds match system sha256; system-tar extraction matches byte-for-byte (diff -r)

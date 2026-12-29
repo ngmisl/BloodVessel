@@ -1,0 +1,162 @@
+namespace bloodvessel
+
+// OCI image layout import: reads an OCI layout directory (oci-layout marker + index.json +
+// blobs/sha256/*), verifies every referenced blob against its descriptor (digest AND size),
+// selects the requested platform, and publishes the verified blobs plus an immutable image
+// record into the BloodVessel store.
+
+pub const LAYOUT_VERSION: str = "1.0.0"
+
+@derive(Show)
+pub struct LayoutError {
+    msg: str,
+}
+
+pub struct ImageRecord {
+    manifest_digest: str,
+    config_digest: str,
+    layers: Vec<str>,
+    os: str,
+    architecture: str,
+}
+
+fn layout_blob_path(dir: str, digest: str) -> str {
+    std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), dir, "blobs"), "sha256"), digest[7..].clone())
+}
+
+pub fn image_record_path(root: str, manifest_digest: str) -> str {
+    std.path.join_in(std.path.host_flavor(), std.path.join_in(std.path.host_flavor(), root, "images"), manifest_digest[7..].clone())
+}
+
+fn verify_layout_blob(dir: str, d: Descriptor) -> BlobInfo needs { std.sys.Fs } fails { std.sys.IoError, BlobError, LayoutError } {
+    let p = layout_blob_path(dir, d.digest)
+    if !std.sys.Fs.exists(p)? { fail LayoutError { msg: "referenced blob missing from layout: ${d.digest}" } }
+    let info = hash_blob(p)?
+    if info.digest != d.digest { fail LayoutError { msg: "layout blob digest mismatch: ${d.digest}" } }
+    if info.size != d.size { fail LayoutError { msg: "layout blob size mismatch: ${d.digest}" } }
+    info
+}
+
+/// Imports an OCI layout directory into store `root` for the requested platform.
+/// Every blob is verified before publication; the image record is written atomically.
+pub struct ImportRequest {
+    dir: str,
+    root: str,
+    os: str,
+    arch: str,
+}
+
+pub fn import_layout(req: ImportRequest) -> ImageRecord needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, BlobError, OciError, LayoutError } {
+    let dir = req.dir
+    let root = req.root
+    let os = req.os
+    let arch = req.arch
+    let marker_path = std.path.join_in(std.path.host_flavor(), dir, "oci-layout")
+    let marker = std.sys.Fs.read_text(marker_path)?
+    let mc = std.json.Cursor.new(std.bytes.of_str(marker).view_of())
+    let version = mc.field("imageLayoutVersion")?.as_str()?
+    if version != LAYOUT_VERSION { fail LayoutError { msg: "unsupported imageLayoutVersion: $version" } }
+    let index_bytes = std.sys.Fs.read(std.path.join_in(std.path.host_flavor(), dir, "index.json"))?
+    let index = parse_index(index_bytes.view_of())?
+    let selected = match select_platform(index.manifests.view_of(), os, arch, "") {
+        .Some(d) => d,
+        .None => fail LayoutError { msg: "no manifest for platform $os/$arch" },
+    }
+    // verify and parse the manifest
+    let manifest_info = verify_layout_blob(dir, selected)?
+    let manifest_bytes = std.sys.Fs.read(layout_blob_path(dir, selected.digest))?
+    let manifest = parse_manifest(manifest_bytes.view_of())?
+    // verify config and layers, then publish all into the store
+    let config_info = verify_layout_blob(dir, manifest.config)?
+    let _ = put_file(root, layout_blob_path(dir, manifest.config.digest))?
+    let layer_digests: Vec<str> = []
+    for d in manifest.layers.view_of() {
+        let info = verify_layout_blob(dir, d)?
+        let stored = put_file(root, layout_blob_path(dir, d.digest))?
+        if stored.digest != info.digest { fail LayoutError { msg: "stored layer digest mismatch" } }
+        layer_digests.push(stored.digest)
+    }
+    let _ = put_file(root, layout_blob_path(dir, selected.digest))?
+    let _ = manifest_info
+    let _ = config_info
+    let record = ImageRecord { manifest_digest: selected.digest, config_digest: manifest.config.digest, layers: layer_digests, os: os.clone(), architecture: arch.clone() }
+    // write immutable image record atomically
+    let images_dir = std.path.join_in(std.path.host_flavor(), root, "images")
+    std.sys.Fs.make_dir_all(images_dir)?
+    let rec_path = image_record_path(root, record.manifest_digest)
+    if std.sys.Fs.exists(rec_path)? { fail LayoutError { msg: "image record already present" } }
+    let j = std.text.with_capacity(256)
+    std.text.push(mut j, "{\"manifest\":\"${record.manifest_digest}\",\"config\":\"${record.config_digest}\",\"os\":\"$os\",\"architecture\":\"$arch\",\"layers\":[")
+    let n = record.layers.len()
+    let i = 0
+    while i < n {
+        if i > 0 { std.text.push(mut j, ",") }
+        std.text.push(mut j, "\"${record.layers[i]}\"")
+        i += 1
+    }
+    std.text.push(mut j, "]}")
+    std.sys.Fs.write_atomic(rec_path, std.bytes.of_str(j).view_of())?
+    record
+}
+
+/// Lists image records in the store, returning their manifest digests.
+pub fn list_images(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let images_dir = std.path.join_in(std.path.host_flavor(), root, "images")
+    if !std.sys.Fs.exists(images_dir)? { return [] }
+    let entries = std.sys.Fs.list(images_dir)?
+    let out: Vec<str> = []
+    for e in entries {
+        if e.name.len() == 64 {
+            let hex_ok = std.enc.is_lower_hex(e.name)
+            if hex_ok { out.push(std.text.concat("sha256:", e.name)) }
+        }
+    }
+    out
+}
+
+test "import a constructed OCI layout end to end" {
+    provide { std.sys.MemFs } {
+        // build a one-layer image layout in memory
+        let layer_tar = make_tar_file("hello.txt", b"hi")
+        let layer_info = hash_blob_write("/layout/blobs/sha256/tmp", layer_tar.view_of())?
+        let manifest = "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"config\":{\"mediaType\":\"application/vnd.oci.image.config.v1+json\",\"digest\":\"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\",\"size\":2},\"layers\":[{\"mediaType\":\"application/vnd.oci.image.layer.v1.tar\",\"digest\":\"${layer_info.digest}\",\"size\":${layer_info.size}}]}"
+        let config = b"{}"
+        let config_info = hash_blob_write("/layout/blobs/sha256/tmpc", config)?
+        assert config_info.digest == "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+        let manifest_info = hash_blob_write("/layout/blobs/sha256/tmpm", std.bytes.of_str(manifest).view_of())?
+        let index = "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.index.v1+json\",\"manifests\":[{\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"digest\":\"${manifest_info.digest}\",\"size\":${manifest_info.size},\"platform\":{\"os\":\"linux\",\"architecture\":\"amd64\"}}]}"
+        std.sys.Fs.write("/layout/oci-layout", std.bytes.of_str("{\"imageLayoutVersion\":\"1.0.0\"}").view_of().to_vec())?
+        std.sys.Fs.write("/layout/index.json", std.bytes.of_str(index).view_of().to_vec())?
+        move_blob("/layout/blobs/sha256/tmp", "/layout/blobs/sha256/${layer_info.digest[7..]}")?
+        move_blob("/layout/blobs/sha256/tmpc", "/layout/blobs/sha256/${config_info.digest[7..]}")?
+        move_blob("/layout/blobs/sha256/tmpm", "/layout/blobs/sha256/${manifest_info.digest[7..]}")?
+        let rec = import_layout(ImportRequest { dir: "/layout", root: "/store", os: "linux", arch: "amd64" })?
+        assert rec.layers.len() == 1
+        assert rec.layers[0] == layer_info.digest
+        assert has_blob("/store", rec.manifest_digest)?
+        assert has_blob("/store", rec.layers[0])?
+        let images = list_images("/store")?
+        assert images.len() == 1 && images[0] == rec.manifest_digest
+        // extract the layer from the store and check content
+        let layer_path = blob_path("/store", rec.layers[0])
+        let data = std.sys.Fs.read(layer_path)?
+        let (created, _) = extract_tar(data.view_of(), "/rootfs", MAX_BLOB_BYTES)?
+        assert created == 1
+        assert std.sys.Fs.read_text("/rootfs/hello.txt")? == "hi"
+        // wrong platform rejected
+        assert (try import_layout(ImportRequest { dir: "/layout", root: "/store2", os: "windows", arch: "amd64" })).ok() is .None
+    }
+}
+
+priv fn hash_blob_write(path: str, data: [u8]) -> BlobInfo needs { std.sys.Fs } fails { std.sys.IoError, BlobError } {
+    match std.path.parent_view_in(std.path.host_flavor(), path) {
+        .Some(p) => std.sys.Fs.make_dir_all(p.to_owned())?,
+        .None => {},
+    }
+    std.sys.Fs.write(path, data.to_vec())?
+    hash_blob(path)?
+}
+
+priv fn move_blob(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.rename(from, to)?
+}

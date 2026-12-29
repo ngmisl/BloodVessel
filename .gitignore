@@ -1,0 +1,9 @@
+.home/
+.blood-db/
+.blood/
+build/
+target/
+dist/*.tgz
+node_modules/
+*.log
+/bloodvessel
