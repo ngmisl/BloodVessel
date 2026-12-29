@@ -10,9 +10,9 @@
   <img src="https://img.shields.io/badge/language-Blood-c1122f" alt="Written in Blood"/>
 </p>
 
-<p align="center"><b>BloodVessel</b> is a native container engine written entirely in <a href="https://bloodlang.org">Blood</a> —<br/>
-content-addressed blob storage, OCI image handling and verified rootfs assembly in <b>2,012 lines of code</b>,<br/>
-one <b>~0.8&nbsp;MB</b> static binary, <b>~5&nbsp;ms</b> cold start.</p>
+<p align="center"><b>BloodVessel</b> is a native container <b>trust engine</b> written entirely in <a href="https://bloodlang.org">Blood</a> —<br/>
+it verifies, stores and assembles container images as <b>one ~0.8&nbsp;MB static binary</b> in <b>2,012 lines of code</b>, <b>~5&nbsp;ms</b> cold start.<br/>
+An alternative to <b>shell pipelines (tar + sha256sum + cp glue)</b> and <b>daemon-based container stacks</b> for the verify-and-store layer.</p>
 
 <p align="center">
   ▶ <a href="assets/trailer.mp4"><b>Watch the trailer</b></a> ·
@@ -26,7 +26,7 @@ one <b>~0.8&nbsp;MB</b> static binary, <b>~5&nbsp;ms</b> cold start.</p>
 
 ## Why BloodVessel
 
-Most container tooling is a stack of daemons, interpreted glue and megabytes of dependencies. BloodVessel asks a simpler question: **how small and fast can the trust layer of a container engine be?** It re-implements the pieces that decide *what bytes you trust and where they go* as one small native executable — no Docker daemon, no shell subprocess, no interpreted glue.
+Most container tooling is a stack of daemons, interpreted glue and megabytes of dependencies. When CI needs to verify and store an image layer, the default is shell glue — `tar`, `sha256sum`, `cp` into a directory — where nothing is content-addressed and the copy is never re-verified. BloodVessel replaces that layer with one small native executable: every blob is digest-addressed, atomically published, and re-hashed on read (`store-verify`). No Docker daemon, no shell subprocess, no interpreted glue. ▶ [The trailer shows the same layer.tar.gz handled both ways, side by side, with real output](assets/trailer.mp4).
 
 | | BloodVessel | Typical daemon-based stack |
 |---|---|---|
