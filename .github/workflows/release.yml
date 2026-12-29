@@ -19,17 +19,21 @@ jobs:
             asset: linux-x86_64
             target: linux-x86_64
             exe: ""
+            blood_exe: blood
           - os: ubuntu-24.04-arm
             asset: linux-arm64
             target: linux-arm64
             exe: ""
+            blood_exe: blood
           - os: macos-15
             asset: macos-arm64
             target: macos-arm64
             exe: ""
+            blood_exe: blood
           - os: windows-2022
             asset: windows-x86_64
             is_windows: true
+            blood_exe: blood.exe
             target: windows-x86_64
             exe: ".exe"
     runs-on: ${{ matrix.os }}
@@ -47,7 +51,7 @@ jobs:
             mkdir -p "$RUNNER_TEMP/blood-tool" && tar xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood-tool"
           fi
           echo "$RUNNER_TEMP/blood-tool" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/blood-tool/blood" --version
+          "$RUNNER_TEMP/blood-tool/${{ matrix.blood_exe }}" --version
       - name: Test
         run: blood test
       - name: Lint
