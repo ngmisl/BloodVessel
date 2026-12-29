@@ -130,7 +130,10 @@ step "run failure mode"
 if "$BIN" run "$MDIG" "$STORE" /bin/true >"$W/run.out" 2>"$W/run.err"; then
   echo "run unexpectedly succeeded without an OCI runtime" >&2; exit 1
 fi
-grep -q "OCI runtime" "$W/run.err" || { echo "run failed but without the expected runtime message:" >&2; cat "$W/run.err" >&2; exit 1; }
+# on hosts with runc installed (e.g. Linux CI runners) the runtime's own error is fine too;
+# what must NOT happen is a silent success or a crash without any diagnostic
+test -s "$W/run.err" || { echo "run failed with empty stderr (crash?)" >&2; exit 1; }
+grep -qE "OCI runtime|runc|container" "$W/run.err" || { echo "run failed without a diagnostic:" >&2; cat "$W/run.err" >&2; exit 1; }
 step "lifecycle"
 # inspect prints the image record as JSON
 "$BIN" inspect "$STORE" "$MDIG" > "$W/inspect.out"
