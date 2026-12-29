@@ -3,8 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="assets/trailer.mp4"><img src="assets/trailer.gif" alt="BloodVessel trailer — side-by-side verification evidence" width="720"/></a><br/>
-  <sub>▶ preview above · <a href="assets/trailer.mp4">full 22 s trailer (MP4)</a></sub>
+  <a href="assets/trailer.mp4"><img src="assets/trailer.gif" alt="BloodVessel trailer — side-by-side verification evidence" width="720"/></a>
 </p>
 
 <p align="center">
