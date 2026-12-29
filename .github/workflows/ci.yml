@@ -22,11 +22,12 @@ jobs:
         shell: bash
         run: |
           set -e
-          mkdir -p "$RUNNER_TEMP/blood-tool"
-          curl -L -o "$RUNNER_TEMP/blood.tar.gz" "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
-          tar xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood-tool"
-          echo "$RUNNER_TEMP/blood-tool" >> "$GITHUB_PATH"
-          blood --version
+          TOOL="$GITHUB_WORKSPACE/.blood-tool"
+          mkdir -p "$TOOL"
+          curl -L -o "$TOOL/blood.tar.gz" "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
+          tar xzf "$TOOL/blood.tar.gz" -C "$TOOL"
+          echo "$TOOL" >> "$GITHUB_PATH"
+          "$TOOL/blood" --version
       - name: Unit tests
         run: blood test
       - name: Lint
