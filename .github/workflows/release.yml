@@ -41,7 +41,7 @@ jobs:
           set -e
           if [[ "${{ matrix.is_windows }}" == "true" ]]; then
             curl -L -o "$RUNNER_TEMP/blood.zip" "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-${{ matrix.asset }}.zip"
-            mkdir -p "$RUNNER_TEMP/blood-tool" && tar --force-local -xf "$RUNNER_TEMP/blood.zip" -C "$RUNNER_TEMP/blood-tool"
+            mkdir -p "$RUNNER_TEMP/blood-tool" && "C:\\Windows\\System32\\tar.exe" -xf "$RUNNER_TEMP/blood.zip" -C "$RUNNER_TEMP/blood-tool"
           else
             curl -L -o "$RUNNER_TEMP/blood.tar.gz" "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-${{ matrix.asset }}.tar.gz"
             mkdir -p "$RUNNER_TEMP/blood-tool" && tar xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood-tool"
