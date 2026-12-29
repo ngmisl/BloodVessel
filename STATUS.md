@@ -18,8 +18,11 @@ Living status per the master engineering prompt. Compiler: Blood 0.0.25 and 0.0.
 - npm: single package `bloodvessel@0.1.0` staged in `dist/npm/` with all four binaries
   vendored under `vendor/` from the green release artifacts (checksums verified); validated
   by pack→extract→run. Scoped `@bloodvessel/bin-*` packages are NOT possible (scope does
-  not exist on npm). Publish to ~viktosou is BLOCKED on 2FA (auth-only): needs an OTP.
-  Not yet published.
+  not exist on npm). Publish to ~viktosou: name `bloodvessel` claimed 2026-12-29
+  (placeholder 0.0.0-stage is live, maintainer viktosou). The real 0.1.0 publish reached
+  npm's "staged" state but did not complete (2FA auth-only, EOTP on token publish); one
+  retry with browser approval (npm prints https://www.npmjs.com/auth/cli/<id>) lands it.
+  NOT yet live as 0.1.0.
 
 ## Completed functionality
 
