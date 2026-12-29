@@ -3,6 +3,11 @@
 </p>
 
 <p align="center">
+  <a href="assets/trailer.mp4"><img src="assets/trailer.gif" alt="BloodVessel trailer — side-by-side verification evidence" width="720"/></a><br/>
+  <sub>▶ preview above · <a href="assets/trailer.mp4">full 22 s trailer (MP4)</a></sub>
+</p>
+
+<p align="center">
   <a href="https://www.npmjs.com/package/bloodvessel"><img src="https://img.shields.io/npm/v/bloodvessel?label=npm&color=c1122f" alt="npm version"/></a>
   <a href="https://www.npmjs.com/package/bloodvessel"><img src="https://img.shields.io/npm/dm/bloodvessel?color=c1122f" alt="npm downloads"/></a>
   <a href="https://github.com/z99wE/BloodVessel/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/z99wE/BloodVessel/ci.yml?label=CI&color=2ea043" alt="CI"/></a>
