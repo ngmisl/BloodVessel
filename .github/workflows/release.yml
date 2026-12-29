@@ -29,6 +29,7 @@ jobs:
             exe: ""
           - os: windows-2022
             asset: windows-x86_64
+            is_windows: true
             target: windows-x86_64
             exe: ".exe"
     runs-on: ${{ matrix.os }}
@@ -38,7 +39,7 @@ jobs:
         shell: bash
         run: |
           set -e
-          if [[ "${{ matrix.asset }}" == windows-* ]]; then
+          if [[ "${{ matrix.is_windows }}" == "true" ]]; then
             curl -L -o "$RUNNER_TEMP/blood.zip" "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-${{ matrix.asset }}.zip"
             mkdir -p "$RUNNER_TEMP/blood-tool" && tar -xf "$RUNNER_TEMP/blood.zip" -C "$RUNNER_TEMP/blood-tool"
           else

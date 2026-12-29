@@ -128,9 +128,9 @@ PYEOF
 step "run failure mode"
 # run without an OCI runtime must fail with an actionable error, not a fake success
 if "$BIN" run "$MDIG" "$STORE" /bin/true >"$W/run.out" 2>"$W/run.err"; then
-  echo "run unexpectedly succeeded without a Linux OCI runtime" >&2; exit 1
+  echo "run unexpectedly succeeded without an OCI runtime" >&2; exit 1
 fi
-grep -q "OCI runtime" "$W/run.err"
+grep -q "OCI runtime" "$W/run.err" || { echo "run failed but without the expected runtime message:" >&2; cat "$W/run.err" >&2; exit 1; }
 step "lifecycle"
 # inspect prints the image record as JSON
 "$BIN" inspect "$STORE" "$MDIG" > "$W/inspect.out"
