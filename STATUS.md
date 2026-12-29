@@ -2,6 +2,12 @@
 
 Living status per the master engineering prompt. Compiler: Blood 0.0.25 (store vintage #e480e909), macOS arm64.
 
+## Public repo
+
+- `origin` = https://github.com/z99wE/BloodVessel.git (private repo, alias `z99wE`;
+  no legal name in git identity). `main` pushed and verified via `git ls-remote`
+  (HEAD 090f331). Publishing packages (npm/Homebrew) still requires separate approval.
+
 ## Completed functionality
 
 - Streaming SHA-256 digest and size/digest verification for local regular files
