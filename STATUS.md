@@ -19,10 +19,12 @@ Living status per the master engineering prompt. Compiler: Blood 0.0.25 and 0.0.
   vendored under `vendor/` from the green release artifacts (checksums verified); validated
   by pack→extract→run. Scoped `@bloodvessel/bin-*` packages are NOT possible (scope does
   not exist on npm). Publish to ~viktosou: name `bloodvessel` claimed 2026-12-29
-  (placeholder 0.0.0-stage is live, maintainer viktosou). The real 0.1.0 publish reached
-  npm's "staged" state but did not complete (2FA auth-only, EOTP on token publish); one
-  retry with browser approval (npm prints https://www.npmjs.com/auth/cli/<id>) lands it.
-  NOT yet live as 0.1.0.
+  (placeholder 0.0.0-stage is live, maintainer viktosou). The real 0.1.0 was published
+  2026-12-29T11:44:53Z via browser approval (npm prints https://www.npmjs.com/auth/cli/<id>;
+  token-only publish is blocked by 2FA/EOTP). LIVE: `npm view bloodvessel dist-tags` shows
+  latest = 0.1.0; tarball serves HTTP 200 (1,688,973 bytes) with integrity
+  sha512-005jUCG6d0HY6[...]MoaWLdwc4DROw== matching the publish log. Package page:
+  https://www.npmjs.com/package/bloodvessel
 
 ## Completed functionality
 
@@ -77,7 +79,7 @@ Living status per the master engineering prompt. Compiler: Blood 0.0.25 and 0.0.
   checksums + SBOM, no publish step), `dist/npm/` (npm manifest + launcher, locally
   validated with `npm pack --dry-run` and a fake platform package; platform packages named
   but unpublished), `dist/homebrew/bloodvessel.rb` (formula draft, not submitted).
-  No npm/Homebrew/GitHub release exists; publishing requires explicit approval.
+  npm: bloodvessel@0.1.0 is LIVE (latest) at https://www.npmjs.com/package/bloodvessel (published 2026-12-29). Homebrew formula drafted, not submitted.
 
 ## Test results (this machine, Blood 0.0.25)
 
