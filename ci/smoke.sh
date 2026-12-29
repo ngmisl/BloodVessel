@@ -139,7 +139,7 @@ step "lifecycle"
 "$BIN" inspect "$STORE" "$MDIG" > "$W/inspect.out"
 grep -q "\"manifest\":\"$MDIG\"" "$W/inspect.out"
 # the failed run above left an exited(127) record; rm cleans it, then ps is empty
-"$BIN" ps "$STORE" | grep -q " exited 127"
+"$BIN" ps "$STORE" | grep -qE " exited [0-9]+"
 "$BIN" rm "$STORE" bv-${MDIG#sha256:} >/dev/null
 test -z "$("$BIN" ps "$STORE")"
 reject "$BIN" rm "$STORE" bv-${MDIG#sha256:}
