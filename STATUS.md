@@ -25,6 +25,14 @@ Living status per the master engineering prompt. Compiler: Blood 0.0.25 and 0.0.
   latest = 0.1.0; tarball serves HTTP 200 (1,688,973 bytes) with integrity
   sha512-005jUCG6d0HY6[...]MoaWLdwc4DROw== matching the publish log. Package page:
   https://www.npmjs.com/package/bloodvessel
+- GitHub presence: `main` protected (1 review + CI check required, no force push,
+  enforced for admins); PR/issue templates with mandatory AI-use disclosure and
+  linked-issue requirement; blank issues disabled; FUNDING.yml → github.com/sponsors/z99wE
+  (Sponsor button active); SEO About description + homepage (npm page) + 20 topics;
+  README with logo/banner, Mermaid diagrams, tags block; trailer at assets/trailer.mp4
+  (31 s, 1080p, split-screen evidence). Companion action repo z99wE/bloodvessel-action
+  tagged v1 (composite action, 15 topics). History rewritten 2026-12-29: all
+  tool-attribution trailers removed, sole contributor z99wE (API-verified).
 
 ## Completed functionality
 
