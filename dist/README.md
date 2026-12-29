@@ -7,17 +7,18 @@ this directory only contains validated, ready-to-use packaging so approval is on
 
 | Channel | Path | Status |
 |---|---|---|
-| npm (with per-platform binary packages) | `dist/npm/` | manifest + launcher validated locally with `npm pack --dry-run`; platform packages `@bloodvessel/bin-*` are named but NOT published |
+| npm (single package, all binaries vendored) | `dist/npm/` | `bloodvessel` package with `vendor/<plat>-<arch>/` binaries + launcher; validated by pack→extract→run; NOT yet published (needs OTP on ~viktosou, 2FA auth-only). The `@bloodvessel` scope does not exist, so scoped platform packages were replaced by the single vendored package |
 | Homebrew | `dist/homebrew/bloodvessel.rb` | formula draft; SHA256 placeholders filled at release time; NOT submitted to any tap |
 | GitHub Releases | `.github/workflows/release.yml` | build+checksum+SBOM workflow, no publish step enabled |
 | Linux package managers (deb/rpm) | — | evaluated after first approved release |
 
-## How npm distribution would work
+## How npm distribution works
 
-`bloodvessel` (this package) is a thin Node launcher (`bin/bloodvessel.js`) that resolves
-the matching `@bloodvessel/bin-<platform>-<arch>` optional dependency and execs its binary,
-propagating the exit code. The real binary is the Blood-compiled executable built by
-`release.yml` per OS/arch with SHA-256 checksums and an SBOM.
+`bloodvessel` is a single package: a thin Node launcher (`bin/bloodvessel.js`) plus the
+Blood-compiled binaries under `vendor/<platform>-<arch>/` (built by `release.yml` per
+OS/arch, each with a CHECKSUM.txt and SBOM.json from the release artifacts). The launcher
+picks the matching binary and execs it, propagating the exit code. Validated locally:
+`npm pack` → extract tarball → `node bin/bloodvessel.js --version` runs the real binary.
 
 ## Download metrics
 

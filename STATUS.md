@@ -15,10 +15,10 @@ Living status per the master engineering prompt. Compiler: Blood 0.0.25 and 0.0.
   artifacts `bloodvessel-<target>` contain binary + SHA256 checksum + SBOM. Checksum
   verified by re-downloading: linux-x86_64 binary sha256
   084f30cf3d010ccdb15f7ac6fb276cbe6fc293758dd6281ebf07ab3fa6619fad matches its checksum file.
-- npm: packages staged and dry-run verified for publish to npm under ~viktosou:
-  `bloodvessel@0.1.0` launcher + `@bloodvessel/bin-{linux-x64,linux-arm64,darwin-arm64,win-x64}@0.1.0`
-  built from the green release artifacts (checksums verified). Publish is BLOCKED on the
-  account's 2FA (auth-only): needs an OTP or a web-authn publish from the maintainer's device.
+- npm: single package `bloodvessel@0.1.0` staged in `dist/npm/` with all four binaries
+  vendored under `vendor/` from the green release artifacts (checksums verified); validated
+  by pack→extract→run. Scoped `@bloodvessel/bin-*` packages are NOT possible (scope does
+  not exist on npm). Publish to ~viktosou is BLOCKED on 2FA (auth-only): needs an OTP.
   Not yet published.
 
 ## Completed functionality
